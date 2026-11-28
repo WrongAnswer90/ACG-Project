@@ -1,0 +1,140 @@
+import RAPIER from '@dimforge/rapier3d-compat';
+import * as THREE from 'three';
+
+const PLAYER_MASS = 8;
+const GRAVITY = 30;
+const PLAYER_CENTER_OF_MASS = { x: 0, y: -0.2, z: 0 };
+const PLAYER_INERTIA = { x: 4 / 3, y: 4 / 3, z: 4 / 3 };
+const IDENTITY_ROTATION = { x: 0, y: 0, z: 0, w: 1 };
+const CONTACT_TOLERANCE = 0.02;
+
+export async function createPhysicsWorld(room, player) {
+  await RAPIER.init();
+
+  const world = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
+  world.timestep = 1 / 120;
+
+  const floorBody = world.createRigidBody(
+    RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.1, 0),
+  );
+  world.createCollider(
+    RAPIER.ColliderDesc.cuboid(30, 0.1, 30).setFriction(0),
+    floorBody,
+  );
+
+  for (const shape of room.physicsShapes) {
+    const body = world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed().setTranslation(...shape.position),
+    );
+
+    if (shape.type === 'box') {
+      const collider = RAPIER.ColliderDesc.cuboid(...shape.halfExtents)
+        .setFriction(shape.shapeType === 'platform' ? 0.0 : 0.0);
+      world.createCollider(collider, body);
+      continue;
+    }
+
+    const collider = RAPIER.ColliderDesc.convexHull(shape.vertices);
+    if (collider) {
+      collider.setFriction(1.2);
+      world.createCollider(collider, body);
+    }
+  }
+
+  const playerBody = world.createRigidBody(
+    RAPIER.RigidBodyDesc.dynamic()
+      .setTranslation(player.position.x, player.position.y, player.position.z)
+      .setLinearDamping(1.6)
+      .setAngularDamping(4)
+      .setCanSleep(false)
+      .setCcdEnabled(true)
+      .enabledRotations(true, true, true)
+      .setAdditionalMassProperties(
+        PLAYER_MASS,
+        PLAYER_CENTER_OF_MASS,
+        PLAYER_INERTIA,
+        IDENTITY_ROTATION,
+      ),
+  );
+  const inversePlayer = new THREE.Matrix4();
+  const localTransform = new THREE.Matrix4();
+  const position = new THREE.Vector3();
+  const rotation = new THREE.Quaternion();
+  const scale = new THREE.Vector3();
+  const vertex = new THREE.Vector3();
+  player.updateWorldMatrix(true, false);
+  inversePlayer.copy(player.matrixWorld).invert();
+  const colliderBindings = player.userData.colliders.map((definition) => {
+    definition.object.updateWorldMatrix(true, false);
+    localTransform.multiplyMatrices(inversePlayer, definition.object.matrixWorld);
+    localTransform.decompose(position, rotation, scale);
+    let descriptor;
+    if (definition.type === 'box') {
+      descriptor = RAPIER.ColliderDesc.cuboid(
+        definition.halfExtents[0] * scale.x,
+        definition.halfExtents[1] * scale.y,
+        definition.halfExtents[2] * scale.z,
+      );
+    } else {
+      const vertices = new Float32Array(definition.vertices.length);
+      for (let offset = 0; offset < vertices.length; offset += 3) {
+        vertex.fromArray(definition.vertices, offset).multiply(scale).toArray(vertices, offset);
+      }
+      descriptor = RAPIER.ColliderDesc.convexHull(vertices);
+    }
+    descriptor.setTranslation(position.x, position.y, position.z)
+      .setRotation(rotation)
+      .setFriction(1.1)
+      .setRestitution(0)
+      .setDensity(0);
+    return { object: definition.object, collider: world.createCollider(descriptor, playerBody) };
+  });
+  const playerColliders = colliderBindings.map(({ collider }) => collider);
+
+  function syncPlayerColliders() {
+    player.updateWorldMatrix(true, false);
+    inversePlayer.copy(player.matrixWorld).invert();
+    for (const { object, collider } of colliderBindings) {
+      object.updateWorldMatrix(true, false);
+      localTransform.multiplyMatrices(inversePlayer, object.matrixWorld);
+      localTransform.decompose(position, rotation, scale);
+      collider.setTranslationWrtParent(position);
+      collider.setRotationWrtParent(rotation);
+    }
+    world.propagateModifiedBodyPositionsToColliders();
+  }
+
+  return {
+    world,
+    playerBody,
+    playerCollider: playerColliders[0],
+    playerColliders,
+    syncPlayerColliders,
+    fixedTimeStep: 1 / 120,
+    hasPlayerGroundContact() {
+      return playerColliders.some((playerCollider) => {
+        let supported = false;
+        world.contactPairsWith(playerCollider, (otherCollider) => {
+          world.contactPair(playerCollider, otherCollider, (manifold, flipped) => {
+            const normal = manifold.normal();
+            const supportNormalY = flipped ? normal.y : -normal.y;
+            // 身体和两侧履带都能提供地面支撑，用于抓地与翻车检测。
+            if (supportNormalY <= 0.5) {
+              return;
+            }
+            for (let index = 0; index < manifold.numSolverContacts(); index += 1) {
+              if (manifold.solverContactDist(index) <= CONTACT_TOLERANCE) {
+                supported = true;
+                break;
+              }
+            }
+          });
+        });
+        return supported;
+      });
+    },
+    dispose() {
+      world.free();
+    },
+  };
+}
