@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { createHydraulicArm } from './createHydraulicArm.js';
-import { createArmCableBundle } from './createArmCableBundle.js';
 
 const ARM_SCALE = 2;
 
@@ -9,7 +8,7 @@ export function createRobotJoints(materials) {
   group.name = 'robot-articulation';
   const joints = [];
   const jointMotions = [];
-  const cableBundles = [];
+  const colliders = [];
 
   function addBox(parent, size, position, material) {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
@@ -41,12 +40,24 @@ export function createRobotJoints(materials) {
     parent.add(hinge);
   }
 
-  function addTelescopicSegment(parent, name, label, length, travel, radius, side) {
-    const hydraulic = createHydraulicArm({ name, length, travel, radius, side, materials });
+  function addTelescopicSegment(parent, name, label, length, travel, radius) {
+    const hydraulic = createHydraulicArm({ name, length, travel, radius, materials });
     hydraulic.group.scale.setScalar(ARM_SCALE);
-    // 末端恢复单位缩放，使下一级关节和小臂各自按指定尺寸建模。
+    // 末端恢复单位缩放，使手腕和手部按各自尺寸建模。
     hydraulic.end.scale.setScalar(1 / ARM_SCALE);
     parent.add(hydraulic.group);
+    // 手臂与手部共用一个长方体，手臂伸缩时同步调整长度和中心。
+    const handAllowance = 0.38;
+    const initialColliderLength = length * ARM_SCALE + handAllowance;
+    const colliderObject = new THREE.Group();
+    colliderObject.name = `${name}-collider`;
+    colliderObject.position.y = -initialColliderLength / 2 + 0.04;
+    parent.add(colliderObject);
+    colliders.push({
+      type: 'box', object: colliderObject,
+      halfExtents: [0.12, initialColliderLength / 2, 0.16],
+      resizeWithScale: true,
+    });
     let extension = 0;
     joints.push({
       name, label, pivot: hydraulic.slider, axis: 'y', min: 0, max: 100, unit: '%',
@@ -54,6 +65,9 @@ export function createRobotJoints(materials) {
       setValue(value) {
         extension = value;
         hydraulic.setExtension(value);
+        const colliderLength = initialColliderLength + travel * ARM_SCALE * value / 100;
+        colliderObject.position.y = -colliderLength / 2 + 0.04;
+        colliderObject.scale.y = colliderLength / initialColliderLength;
       },
     });
     return hydraulic.end;
@@ -73,49 +87,77 @@ export function createRobotJoints(materials) {
   }
 
   for (const [side, prefix, label] of [[-1, 'left', '左'], [1, 'right', '右']]) {
+    // 圆形肩座固定在身体侧面，肩关节在其外侧转动。
+    const shoulderPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.025, 48), materials.dark);
+    shoulderPlate.name = `${prefix}-shoulder-plate`;
+    shoulderPlate.rotation.z = Math.PI / 2;
+    shoulderPlate.position.set(side * 0.5125, 0.28, 0.08);
+    shoulderPlate.castShadow = true;
+    shoulderPlate.receiveShadow = true;
+    group.add(shoulderPlate);
+    const shoulderCenter = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.145, 0.005, 48), materials.trim);
+    shoulderCenter.name = `${prefix}-shoulder-center`;
+    shoulderCenter.rotation.z = Math.PI / 2;
+    shoulderCenter.position.set(side * 0.5275, 0.28, 0.08);
+    shoulderCenter.castShadow = true;
+    shoulderCenter.receiveShadow = true;
+    group.add(shoulderCenter);
+    for (const [y, z] of [[0.11, 0], [-0.11, 0], [0, 0.11], [0, -0.11]]) {
+      const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.008, 16), materials.dark);
+      bolt.rotation.z = Math.PI / 2;
+      bolt.position.set(side * 0.534, 0.28 + y, 0.08 + z);
+      bolt.castShadow = true;
+      group.add(bolt);
+    }
     const shoulder = addJoint(
       group, `${prefix}-shoulder-pitch`, `${label}肩前后`,
-      [side * 0.62, 0.28, 0.08], 'x', -100, 70, 10,
+      [side * 0.62, 0.28, 0.08], 'x', 60, 180, 60,
     );
-    addHinge(shoulder, 0.085 * ARM_SCALE);
+    const shoulderAxle = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.115, 32), materials.trim);
+    shoulderAxle.name = `${prefix}-shoulder-axle`;
+    shoulderAxle.rotation.z = Math.PI / 2;
+    shoulderAxle.position.x = -side * 0.0425;
+    shoulderAxle.castShadow = true;
+    shoulderAxle.receiveShadow = true;
+    shoulder.add(shoulderAxle);
     const shoulderSpread = addJoint(
       shoulder, `${prefix}-shoulder-spread`, `${label}肩侧抬`,
-      [0, 0, 0], 'z', side < 0 ? -105 : -25, side < 0 ? 25 : 105, side * 12,
+      [0, 0, 0], 'z', side < 0 ? -90 : -2, side < 0 ? 2 : 90, side * 5,
     );
-    const upperEnd = addTelescopicSegment(
-      shoulderSpread, `${prefix}-upper-extension`, `${label}大臂伸缩`, 0.28, 0.18, 0.066, side,
-    );
-    const elbow = addJoint(
-      upperEnd, `${prefix}-elbow`, `${label}肘弯曲`, [0, 0, 0], 'x', 0, 135, 65,
-    );
-    addHinge(elbow, 0.065 * ARM_SCALE);
-    const lowerEnd = addTelescopicSegment(
-      elbow, `${prefix}-lower-extension`, `${label}小臂伸缩`, 0.26, 0.16, 0.056, side,
+    const armEnd = addTelescopicSegment(
+      shoulderSpread, `${prefix}-arm-extension`, `${label}手臂伸缩`, 0.4, 0.24, 0.066,
     );
     const wrist = addJoint(
-      lowerEnd, `${prefix}-wrist-pitch`, `${label}腕俯仰`, [0, 0, 0], 'x', -70, 70, -20,
+      armEnd, `${prefix}-wrist-pitch`, `${label}腕俯仰`, [0, 0, 0], 'x', -70, 70, 0,
     );
-    addHinge(wrist, 0.05 * ARM_SCALE);
     const wristRoll = addJoint(
-      wrist, `${prefix}-wrist-roll`, `${label}腕旋转`, [0, 0, 0], 'y', -180, 180,
+      wrist, `${prefix}-wrist-roll`, `${label}腕旋转`, [0, 0, 0], 'y', -180, 180, 90,
     );
-    wristRoll.scale.setScalar(ARM_SCALE);
-    addBox(wristRoll, [0.19, 0.09, 0.1], [0, -0.05, 0], materials.trim);
+    addBox(wristRoll, [0.16, 0.075, 0.11], [0, -0.0375, 0], materials.trim);
     const fingers = [];
     for (const fingerSide of [-1, 1]) {
+      // 腕部旋转 90 度后，正侧夹爪位于上方。
+      const fingerDepth = fingerSide > 0 ? 0.25 : 0.075;
+      const tipDepth = fingerSide > 0 ? 0.25 : 0.065;
       const base = new THREE.Group();
       base.name = `${prefix}-finger-${fingerSide}-base`;
-      base.position.set(fingerSide * 0.078, -0.09, 0);
+      base.position.set(fingerSide * 0.055, -0.07, 0);
       wristRoll.add(base);
-      addHinge(base, 0.025);
-      addBox(base, [0.035, 0.09, 0.08], [0, -0.045, 0], materials.trim);
+      const knuckle = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.027, fingerDepth + 0.025, 20), materials.dark);
+      knuckle.rotation.x = Math.PI / 2;
+      knuckle.castShadow = true;
+      base.add(knuckle);
+      addBox(base, [0.048, 0.12, fingerDepth], [0, -0.06, 0], materials.trim);
       const tip = new THREE.Group();
       tip.name = `${prefix}-finger-${fingerSide}-tip`;
-      tip.position.y = -0.09;
+      tip.position.y = -0.12;
       base.add(tip);
-      addHinge(tip, 0.022);
-      addBox(tip, [0.03, 0.075, 0.075], [0, -0.0375, 0], materials.trim);
-      addBox(tip, [0.008, 0.055, 0.06], [-fingerSide * 0.018, -0.038, 0], materials.dark);
+      const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, tipDepth + 0.02, 20), materials.dark);
+      hinge.rotation.x = Math.PI / 2;
+      hinge.castShadow = true;
+      tip.add(hinge);
+      addBox(tip, [0.04, 0.14, tipDepth], [0, -0.07, 0], materials.trim);
+      addBox(tip, [0.008, 0.105, tipDepth - 0.015], [-fingerSide * 0.024, -0.075, 0], materials.dark);
       fingers.push({ side: fingerSide, base, tip });
     }
     let grip = 0;
@@ -125,53 +167,18 @@ export function createRobotJoints(materials) {
       setValue(value) {
         grip = value;
         for (const finger of fingers) {
-          finger.base.rotation.z = finger.side * THREE.MathUtils.degToRad(18 - value * 0.32);
-          finger.tip.rotation.z = finger.side * THREE.MathUtils.degToRad(8 - value * 0.26);
+          finger.base.rotation.z = finger.side * THREE.MathUtils.degToRad(25 - value * 0.3);
+          finger.tip.rotation.z = finger.side * THREE.MathUtils.degToRad(-12 - value * 0.18);
         }
       },
     });
     joints.at(-1).setValue(0);
-
-    // 固定线夹分布在两段套筒上，关节附近的导向点向外留出弯曲余量。
-    addBox(shoulderSpread, [0.048, 0.055, 0.09], [side * 0.17, 0.015, 0], materials.dark);
-    for (const [parent, x, y] of [
-      [shoulderSpread, 0.151, -0.18],
-      [upperEnd, 0.142, 0.11],
-      [elbow, 0.137, -0.15],
-      [lowerEnd, 0.126, 0.10],
-    ]) {
-      addBox(parent, [0.016, 0.026, 0.082], [side * (x + 0.007), y, 0], materials.trim);
-      for (const z of [-0.038, 0.038]) {
-        addBox(parent, [0.040, 0.026, 0.008], [side * (x - 0.005), y, z], materials.trim);
-      }
-    }
-    cableBundles.push(createArmCableBundle(shoulderSpread, prefix, [
-      { object: shoulderSpread, position: [side * 0.18, 0.015, 0] },
-      { object: shoulderSpread, position: [side * 0.175, -0.07, 0] },
-      { object: shoulderSpread, position: [side * 0.151, -0.18, 0] },
-      { object: shoulderSpread, position: [side * 0.185, -0.29, 0] },
-      { object: upperEnd, position: [side * 0.142, 0.11, 0] },
-      { object: upperEnd, position: [side * 0.19, 0.025, 0] },
-      { object: elbow, position: [side * 0.18, -0.055, 0] },
-      { object: elbow, position: [side * 0.137, -0.15, 0] },
-      { object: elbow, position: [side * 0.163, -0.27, 0] },
-      { object: lowerEnd, position: [side * 0.126, 0.10, 0] },
-      { object: lowerEnd, position: [side * 0.119, 0.065, 0] },
-    ]));
   }
-
-  function updateCables() {
-    group.updateWorldMatrix(true, true);
-    for (const bundle of cableBundles) {
-      bundle.update();
-    }
-  }
-
-  updateCables();
 
   return {
     group,
     joints,
+    colliders,
     updateMotion(time, strength) {
       for (const { motion, axis, phase } of jointMotions) {
         motion.rotation[axis] = strength * 0.008 * (
@@ -179,7 +186,6 @@ export function createRobotJoints(materials) {
           + Math.sin(time * 89 + phase * 0.6) * 0.3
         );
       }
-      updateCables();
     },
     setJointAngle(name, degrees) {
       const joint = joints.find((item) => item.name === name);
@@ -192,7 +198,6 @@ export function createRobotJoints(materials) {
       } else {
         joint.pivot.rotation[joint.axis] = THREE.MathUtils.degToRad(value);
       }
-      updateCables();
     },
   };
 }

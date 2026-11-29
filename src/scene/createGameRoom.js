@@ -7,16 +7,21 @@ export function createGameRoom() {
   const occluders = [];
   const physicsShapes = [];
   const doors = [];
-  const height = 5;
+  const walls = [];
+  const roomObjects = [];
+  const height = 8;
   const thickness = 0.35;
   const doorWidth = 2.2;
-  const doorHeight = 2.8;
+  const doorHeight = 3.4;
   const wallMaterial = new THREE.MeshStandardMaterial({ color: 0x83909c, roughness: 0.85 });
-  const doorMaterial = new THREE.MeshStandardMaterial({ color: 0x637e88, metalness: 0.45, roughness: 0.5 });
+  const doorMaterial = new THREE.MeshStandardMaterial({ color: 0xc8d0d5, metalness: 0.9, roughness: 0.24 });
   const trimMaterial = new THREE.MeshStandardMaterial({ color: 0x303d48, metalness: 0.6, roughness: 0.45 });
-  const handleMaterial = new THREE.MeshStandardMaterial({ color: 0xd9c38c, metalness: 0.7, roughness: 0.3 });
+  const buttonPlateMaterial = new THREE.MeshStandardMaterial({ color: 0xf5f5f2, roughness: 0.4 });
+  const buttonMaterial = new THREE.MeshStandardMaterial({ color: 0xd32d30, metalness: 0.2, roughness: 0.35 });
+  const buttonPlateGeometry = new THREE.BoxGeometry(0.055, 0.38, 0.36);
+  const buttonGeometry = new THREE.CylinderGeometry(0.115, 0.115, 0.045, 32);
 
-  function addBox(name, size, position, material = wallMaterial) {
+  function addBox(name, size, position, material = wallMaterial, roomId = 'hall') {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
     mesh.name = name;
     mesh.position.set(...position);
@@ -24,6 +29,7 @@ export function createGameRoom() {
     mesh.receiveShadow = true;
     group.add(mesh);
     occluders.push(mesh);
+    walls.push({ mesh, roomId, attachments: [] });
     physicsShapes.push({
       type: 'box', shapeType: 'wall', position,
       halfExtents: size.map(value => value / 2),
@@ -31,22 +37,55 @@ export function createGameRoom() {
     return mesh;
   }
 
-  addBox('outer-west-wall', [thickness, height, 16 + thickness * 2], [-12 - thickness / 2, height / 2, 0]);
-  addBox('outer-east-wall', [thickness, height, 16 + thickness * 2], [12 + thickness / 2, height / 2, 0]);
-  addBox('outer-south-wall', [24, height, thickness], [0, height / 2, 8 + thickness / 2]);
+  function addPartition(name, size, position, firstRoom, secondRoom, axis) {
+    const halfSize = [...size];
+    halfSize[axis] /= 2;
+    for (const [offset, roomId] of [[-1, firstRoom], [1, secondRoom]]) {
+      const halfPosition = [...position];
+      halfPosition[axis] += offset * size[axis] / 4;
+      addBox(`${name}-${roomId}`, halfSize, halfPosition, wallMaterial, roomId);
+    }
+  }
+
+  const roomId = (side, z) => `${side}-${z < 0 ? 'north' : 'south'}`;
+
   for (const side of [-1, 1]) {
-    addBox(`outer-north-wall-${side}`, [10, height, thickness], [side * 7, height / 2, -8 - thickness / 2]);
-    addBox(`side-room-divider-${side}`, [6, height, thickness], [side * 9, height / 2, 0]);
+    for (const z of [-4, 4]) {
+      const outerWall = addBox(`outer-side-wall-${side}-${z}`, [thickness / 2, height, 8 + thickness / 2],
+        [side * (12 + thickness / 4), height / 2, z + Math.sign(z) * thickness / 4], wallMaterial, roomId(side, z));
+      outerWall.userData.junction = {
+        dividerName: `side-room-divider-${side}-${roomId(side, z)}`,
+        faceIndex: z < 0 ? 4 : 5,
+      };
+    }
+    // 沿墙中心线拼接，隔墙两半及外墙分别归各自房间。
+    const outerWallCenter = 12 + thickness / 2;
+    const sideWallCenter = 6;
+    const sideWallLength = outerWallCenter - sideWallCenter;
+    const sideWallMiddle = (outerWallCenter + sideWallCenter) / 2;
+    const outerSideLength = outerWallCenter - 6;
+    const outerSideMiddle = (outerWallCenter + 6) / 2;
+    addBox(`outer-north-wall-${side}`, [4, height, thickness / 2],
+      [side * 4, height / 2, -8 - thickness / 4]);
+    addBox(`outer-north-side-${side}`, [outerSideLength, height, thickness / 2],
+      [side * outerSideMiddle, height / 2, -8 - thickness / 4], wallMaterial, roomId(side, -4));
+    addBox(`outer-south-side-${side}`, [outerSideLength, height, thickness / 2],
+      [side * outerSideMiddle, height / 2, 8 + thickness / 4], wallMaterial, roomId(side, 4));
+    addPartition(`side-room-divider-${side}`, [sideWallLength, height, thickness], [side * sideWallMiddle, height / 2, 0],
+      roomId(side, -4), roomId(side, 4), 2);
 
     // 侧墙在四个门洞处断开，门洞上方保留过梁。
-    const intervals = [[-8, -5.1], [-2.9, 2.9], [5.1, 8]];
+    const outerWallZ = 8 + thickness / 2;
+    const intervals = [[-outerWallZ, -5.1], [-2.9, 0], [0, 2.9], [5.1, outerWallZ]];
     for (const [index, [start, end]] of intervals.entries()) {
-      addBox(`hall-partition-${side}-${index}`, [thickness, height, end - start],
-        [side * 6, height / 2, (start + end) / 2]);
+      const adjacent = roomId(side, (start + end) / 2);
+      addPartition(`hall-partition-${side}-${index}`, [thickness, height, end - start],
+        [side * 6, height / 2, (start + end) / 2], side < 0 ? adjacent : 'hall', side < 0 ? 'hall' : adjacent, 0);
     }
     for (const z of [-4, 4]) {
-      addBox(`door-lintel-${side}-${z}`, [thickness, height - doorHeight, doorWidth],
-        [side * 6, doorHeight + (height - doorHeight) / 2, z]);
+      const adjacent = roomId(side, z);
+      addPartition(`door-lintel-${side}-${z}`, [thickness, height - doorHeight, doorWidth],
+        [side * 6, doorHeight + (height - doorHeight) / 2, z], side < 0 ? adjacent : 'hall', side < 0 ? 'hall' : adjacent, 0);
       const pivot = new THREE.Group();
       pivot.name = `door-pivot-${side}-${z}`;
       pivot.position.set(side * 6, 0, z - doorWidth / 2);
@@ -58,20 +97,45 @@ export function createGameRoom() {
       leaf.receiveShadow = true;
       pivot.add(leaf);
       occluders.push(leaf);
+      const buttons = [];
       for (const face of [-1, 1]) {
-        const handle = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 0.28), handleMaterial);
-        handle.position.set(face * 0.12, -0.2, doorWidth / 2 - 0.3);
-        leaf.add(handle);
+        const button = new THREE.Group();
+        button.name = `door-button-${side}-${z}-${face}`;
+        // 从门的这一面正对门看，按钮始终位于左侧，背面布置与之镜像。
+        button.position.set(
+          face * (thickness / 2 + 0.03),
+          1.35,
+          doorWidth / 2 + face * (doorWidth / 2 + 0.38),
+        );
+        const plate = new THREE.Mesh(buttonPlateGeometry, buttonPlateMaterial);
+        plate.receiveShadow = true;
+        button.add(plate);
+        const cap = new THREE.Mesh(buttonGeometry, buttonMaterial);
+        cap.rotation.z = Math.PI / 2;
+        cap.position.x = face * 0.045;
+        cap.castShadow = true;
+        button.add(cap);
+        pivot.add(button);
+        buttons.push({ face, object: button });
+        const owner = face === -side ? 'hall' : adjacent;
+        roomObjects.push({ object: button, roomId: owner });
+        const wall = walls.find(item => item.roomId === owner
+          && item.mesh.name.startsWith(`hall-partition-${side}-`)
+          && Math.abs(item.mesh.position.z - (z + face * (doorWidth / 2 + 0.38)))
+            <= item.mesh.geometry.parameters.depth / 2);
+        wall?.attachments.push(button);
       }
       doors.push({
-        pivot, leaf, width: doorWidth, height: doorHeight, thickness: 0.18,
-        openAngle: side * Math.PI / 2,
+        pivot, leaf, buttons, side, slideDirection: side, roomIds: ['hall', adjacent],
+        width: doorWidth, height: doorHeight, thickness: 0.18,
       });
     }
   }
 
-  addBox('access-gate-lintel', [4, 1.2, thickness], [0, 4.4, -8 - thickness / 2]);
-  addBox('locked-access-gate', [4, 3.8, 0.3], [0, 1.9, -8 - thickness / 2], trimMaterial);
+  addBox('outer-south-hall', [12, height, thickness / 2], [0, height / 2, 8 + thickness / 4]);
+  addBox('access-gate-lintel', [4, height - 3.8, thickness / 2], [0, (height + 3.8) / 2, -8 - thickness / 4]);
+  const accessGate = addBox('locked-access-gate', [4, 3.8, 0.3], [0, 1.9, -8 - thickness / 2], trimMaterial);
+  walls.pop();
   const readerMaterial = new THREE.MeshStandardMaterial({
     color: 0x8c3434, emissive: 0xb52c2c, emissiveIntensity: 0.8, roughness: 0.4,
   });
@@ -79,6 +143,35 @@ export function createGameRoom() {
   reader.name = 'locked-access-reader';
   reader.position.set(2.35, 1.1, -7.9);
   group.add(reader);
+  roomObjects.push({ object: reader, roomId: 'hall' });
+  walls.find(wall => wall.mesh.name === 'outer-north-wall-1').attachments.push(reader);
+  // 同一房间内属于同一面墙的分段共享遮挡状态。
+  for (const wall of walls) {
+    const name = wall.mesh.name;
+    if (name.startsWith('hall-partition-') || name.startsWith('door-lintel-')) {
+      const side = name.match(/^(?:hall-partition|door-lintel)-(-?1)-/)[1];
+      wall.wallId = `partition-${side}-${wall.roomId}`;
+    } else if (name.startsWith('outer-north-wall-') || name === 'access-gate-lintel') {
+      wall.wallId = 'hall-north';
+    } else {
+      wall.wallId = name;
+    }
+  }
+  for (const door of doors) {
+    door.wallIds = door.roomIds.map(id => `partition-${door.side}-${id}`);
+  }
+  const accessGateWallId = 'hall-north';
   group.updateMatrixWorld(true);
-  return { group, bounds, occluders, physicsShapes, doors, spawn: new THREE.Vector3(0, 0.54, 5.5) };
+  return {
+    group, bounds, occluders, physicsShapes, doors, walls, roomObjects, accessGate, accessGateWallId,
+    roomCenters: {
+      hall: [0, 0, 0],
+      '-1-north': [-9, 0, -4], '-1-south': [-9, 0, 4],
+      '1-north': [9, 0, -4], '1-south': [9, 0, 4],
+    },
+    getRoomId(position) {
+      return Math.abs(position.x) <= 6 ? 'hall' : roomId(Math.sign(position.x), position.z);
+    },
+    spawn: new THREE.Vector3(0, 0.54, 5.5),
+  };
 }

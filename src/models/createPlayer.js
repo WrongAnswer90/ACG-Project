@@ -64,7 +64,7 @@ export function createPlayer() {
     articulation.setJointAngle(name, degrees);
     bodyAssembly.syncHatch();
   };
-  player.userData.colliders = bodyAssembly.colliders;
+  player.userData.colliders = [...bodyAssembly.colliders, ...articulation.colliders];
 
   const leftTrack = createTrack();
   const rightTrack = createTrack();

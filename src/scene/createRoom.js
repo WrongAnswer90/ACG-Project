@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 export function createRoom() {
   const bounds = { minX: -12, maxX: 12, minZ: -12, maxZ: 12 };
-  const height = 6;
+  const height = 8;
   const thickness = 0.5;
   const width = bounds.maxX - bounds.minX;
   const depth = bounds.maxZ - bounds.minZ;
@@ -26,6 +26,7 @@ export function createRoom() {
 
   const occluders = [];
   const physicsShapes = [];
+  const walls = [];
 
   function addBox(name, size, position, material, shapeType = 'wall') {
     const mesh = new THREE.Mesh(
@@ -38,6 +39,9 @@ export function createRoom() {
     mesh.receiveShadow = true;
     group.add(mesh);
     occluders.push(mesh);
+    if (shapeType === 'wall') {
+      walls.push({ mesh, roomId: 'test', attachments: [] });
+    }
     physicsShapes.push({
       type: 'box',
       shapeType,
@@ -51,9 +55,9 @@ export function createRoom() {
       x: bounds.minX - thickness / 2, z: 0 },
     { name: 'east-wall', size: [thickness, height, depth + thickness * 2],
       x: bounds.maxX + thickness / 2, z: 0 },
-    { name: 'north-wall', size: [width, height, thickness],
+    { name: 'north-wall', size: [width + thickness * 2, height, thickness],
       x: 0, z: bounds.minZ - thickness / 2 },
-    { name: 'south-wall', size: [width, height, thickness],
+    { name: 'south-wall', size: [width + thickness * 2, height, thickness],
       x: 0, z: bounds.maxZ + thickness / 2 },
   ];
 
@@ -130,5 +134,5 @@ export function createRoom() {
   addRamp('return-ramp', 4.05, 7.55, 0, 1.8, Math.PI / 2);
 
   group.updateMatrixWorld(true);
-  return { group, bounds, occluders, physicsShapes };
+  return { group, bounds, occluders, physicsShapes, walls, roomCenters: { test: [0, 0, 0] } };
 }

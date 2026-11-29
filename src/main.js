@@ -63,10 +63,16 @@ async function startGame(mode = 'game') {
   app.classList.remove('is-dead');
   app.innerHTML = `
     <canvas id="game" aria-label="方块主角的三维场景"></canvas>
-    <div id="door-prompt" class="door-prompt" hidden aria-label="按 E 开关门">E</div>
+    <div id="door-prompt" class="door-prompt" hidden aria-label="按住 E 开关门">
+      <svg class="door-prompt__frame" viewBox="0 0 52 52" aria-hidden="true">
+        <rect class="door-prompt__track" x="3" y="3" width="46" height="46" rx="10" pathLength="100" />
+        <rect class="door-prompt__progress" x="3" y="3" width="46" height="46" rx="10" pathLength="100" />
+      </svg>
+      <span class="door-prompt__key">E</span>
+    </div>
     <div class="hud" hidden>
       <h1>主角原型</h1>
-      <p>W 前进 · S 后退 · A/D 转向 · Shift 加速 · E 开关门 · 点击锁定鼠标 · 鼠标环绕观察 · 滚轮调整远近 · Esc 释放</p>
+      <p>W 前进 · S 后退 · A/D 转向 · Shift 加速 · 按住 E 开关门 · 点击锁定鼠标 · 鼠标环绕观察 · 滚轮调整远近 · Esc 释放</p>
       <p id="pointer-status" role="status">点击画面开始控制视角</p>
       <p id="keyboard-status" role="status">当前按键：无</p>
       <p id="angle-status" role="status">视角：水平 0.0° · 俯仰 25.0°　车头：0.0°</p>
@@ -114,7 +120,7 @@ async function startGame(mode = 'game') {
   scene.add(colliderDebug.group);
   let dead = false;
 
-  const cameraController = createThirdPersonCamera(player, room.occluders);
+  const cameraController = createThirdPersonCamera(player, room, doorController);
   const camera = cameraController.camera;
   const playerController = createPlayerController(physics);
   const initialPosition = physics.playerBody.translation();
@@ -146,6 +152,7 @@ async function startGame(mode = 'game') {
   const renderer = new THREE.WebGLRenderer({
     canvas: document.querySelector('#game'),
     antialias: true,
+    stencil: true,
   });
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -154,40 +161,60 @@ async function startGame(mode = 'game') {
   const input = createInput(renderer.domElement);
   const doorPrompt = document.querySelector('#door-prompt');
   const promptPosition = new THREE.Vector3();
-  const promptDirection = new THREE.Vector3();
-  const promptRay = new THREE.Raycaster();
-  function updateDoorPrompt() {
+  let heldDoor = null;
+  let holdStartedAt = 0;
+  let holdTriggered = false;
+  const DOOR_HOLD_DURATION = 700;
+  function updateDoorPrompt(time = performance.now()) {
+    const holding = input.isPressed('KeyE') && !dead
+      && !(document.activeElement instanceof HTMLInputElement);
+    if (!holding) {
+      holdStartedAt = time;
+      holdTriggered = false;
+    }
     const door = dead ? null : doorController.getAvailableDoor();
     doorPrompt.hidden = true;
     if (!door) {
+      heldDoor = null;
       return;
     }
-    door.leaf.getWorldPosition(promptPosition);
-    promptPosition.y = 2.1;
-    promptDirection.copy(promptPosition).sub(camera.position);
-    const distance = promptDirection.length();
-    promptRay.set(camera.position, promptDirection.normalize());
-    promptRay.far = Math.max(0, distance - 0.15);
-    const blocked = promptRay.intersectObjects(room.occluders, false)
-      .some(hit => hit.object !== door.leaf);
+    const playerPosition = physics.playerBody.translation();
+    const buttonFace = playerPosition.x >= door.pivot.position.x ? 1 : -1;
+    const button = door.buttons.find(({ face }) => face === buttonFace);
+    button.object.getWorldPosition(promptPosition);
+    const distance = Math.hypot(
+      promptPosition.x - playerPosition.x,
+      promptPosition.z - playerPosition.z,
+    );
     promptPosition.project(camera);
-    if (blocked || Math.abs(promptPosition.x) > 1 || Math.abs(promptPosition.y) > 1
-      || promptPosition.z < -1 || promptPosition.z > 1) {
+    if (promptPosition.z < -1 || promptPosition.z > 1) {
+      heldDoor = null;
       return;
     }
+    if (heldDoor !== door) {
+      heldDoor = door;
+      holdStartedAt = time;
+    }
+    if (holding && !holdTriggered && time - holdStartedAt >= DOOR_HOLD_DURATION) {
+      holdTriggered = doorController.interact(door);
+      if (holdTriggered) {
+        return;
+      }
+    }
+    const progress = holding && !holdTriggered
+      ? THREE.MathUtils.clamp((time - holdStartedAt) / DOOR_HOLD_DURATION, 0, 1)
+      : 0;
     doorPrompt.hidden = false;
-    doorPrompt.style.left = `${(promptPosition.x + 1) * app.clientWidth / 2}px`;
-    doorPrompt.style.top = `${(1 - promptPosition.y) * app.clientHeight / 2}px`;
+    const screenX = (promptPosition.x + 1) * app.clientWidth / 2;
+    const screenY = (1 - promptPosition.y) * app.clientHeight / 2;
+    const proximityScale = THREE.MathUtils.clamp(1.65 - distance * 0.22, 0.9, 1.55);
+    doorPrompt.style.left = `${screenX - 68}px`;
+    doorPrompt.style.top = `${screenY}px`;
+    doorPrompt.style.setProperty('--prompt-scale', proximityScale.toFixed(3));
+    const progressPercent = (progress * 100).toFixed(1);
+    doorPrompt.style.setProperty('--hold-progress', progressPercent);
+    doorPrompt.classList.toggle('door-prompt--holding', Number(progressPercent) > 0);
   }
-  function onInteractKeyDown(event) {
-    if (event.code !== 'KeyE' || event.repeat || dead
-      || event.target instanceof HTMLInputElement) {
-      return;
-    }
-    doorController.interact();
-    updateDoorPrompt();
-  }
-  window.addEventListener('keydown', onInteractKeyDown);
   const jointSliders = document.querySelector('#joint-sliders');
   jointSliders.innerHTML = player.userData.joints.map((joint) => {
     const angle = Math.round(joint.getValue?.() ?? THREE.MathUtils.radToDeg(joint.pivot.rotation[joint.axis]));
@@ -372,7 +399,7 @@ async function startGame(mode = 'game') {
     cameraController.updateMotion(physics.playerBody.linvel(), physics.playerBody.angvel(), deltaTime);
     cameraController.updatePosition(deltaTime);
     camera.updateMatrixWorld(true);
-    updateDoorPrompt();
+    updateDoorPrompt(time);
     input.resetMouseMovement();
 
     const pointerText = input.pointerLockError || (
@@ -410,10 +437,10 @@ async function startGame(mode = 'game') {
     renderer.setAnimationLoop(null);
     input.dispose();
     physics.dispose();
+    cameraController.dispose();
     jointSliders.removeEventListener('input', onJointInput);
     showColliders.removeEventListener('change', updateColliderVisibility);
     window.removeEventListener('keydown', onDebugKeyDown);
-    window.removeEventListener('keydown', onInteractKeyDown);
     window.removeEventListener('resize', resize);
     returnMenuButton.removeEventListener('click', showMainMenu);
     retryButton.removeEventListener('click', retryGame);

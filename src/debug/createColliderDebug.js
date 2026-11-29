@@ -54,16 +54,21 @@ export function createColliderDebug(physics) {
     edges.renderOrder = 1001;
     mesh.add(edges);
     group.add(mesh);
-    colliders.push({ collider, mesh });
+    colliders.push({ collider, mesh, halfExtents: collider.shapeType() === RAPIER.ShapeType.Cuboid
+      ? collider.halfExtents() : null });
   });
 
   function update() {
     if (!group.visible) {
       return;
     }
-    for (const { collider, mesh } of colliders) {
+    for (const { collider, mesh, halfExtents } of colliders) {
       mesh.position.copy(collider.translation());
       mesh.quaternion.copy(collider.rotation());
+      if (halfExtents) {
+        const current = collider.halfExtents();
+        mesh.scale.set(current.x / halfExtents.x, current.y / halfExtents.y, current.z / halfExtents.z);
+      }
     }
   }
 

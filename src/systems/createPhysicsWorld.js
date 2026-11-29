@@ -87,19 +87,28 @@ export async function createPhysicsWorld(room, player) {
       .setFriction(1.1)
       .setRestitution(0)
       .setDensity(0);
-    return { object: definition.object, collider: world.createCollider(descriptor, playerBody) };
+    return { definition, collider: world.createCollider(descriptor, playerBody), scale: scale.clone() };
   });
   const playerColliders = colliderBindings.map(({ collider }) => collider);
 
   function syncPlayerColliders() {
     player.updateWorldMatrix(true, false);
     inversePlayer.copy(player.matrixWorld).invert();
-    for (const { object, collider } of colliderBindings) {
-      object.updateWorldMatrix(true, false);
-      localTransform.multiplyMatrices(inversePlayer, object.matrixWorld);
+    for (const binding of colliderBindings) {
+      const { definition, collider } = binding;
+      definition.object.updateWorldMatrix(true, false);
+      localTransform.multiplyMatrices(inversePlayer, definition.object.matrixWorld);
       localTransform.decompose(position, rotation, scale);
       collider.setTranslationWrtParent(position);
       collider.setRotationWrtParent(rotation);
+      if (definition.resizeWithScale && scale.distanceToSquared(binding.scale) > 1e-12) {
+        collider.setHalfExtents({
+          x: definition.halfExtents[0] * scale.x,
+          y: definition.halfExtents[1] * scale.y,
+          z: definition.halfExtents[2] * scale.z,
+        });
+        binding.scale.copy(scale);
+      }
     }
     world.propagateModifiedBodyPositionsToColliders();
   }
