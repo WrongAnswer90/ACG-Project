@@ -58,7 +58,16 @@ body {
 
 #game {
   display: block;
-  transition: filter 0.65s ease, transform 0.9s ease;
+  filter: grayscale(var(--impact-grayscale, 0));
+  transition: transform 0.9s ease;
+}
+
+.impact-vignette {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at center, transparent 40%, rgb(35 39 43 / 70%) 100%);
+  opacity: 0;
+  pointer-events: none;
 }
 
 .door-prompt {
@@ -107,6 +116,16 @@ body {
   visibility: visible;
 }
 
+.door-prompt--out-of-reach {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+
+.door-prompt--out-of-reach .door-prompt__track {
+  fill: #777;
+  stroke: #aaa;
+}
+
 .door-prompt__key {
   position: relative;
   z-index: 1;
@@ -123,6 +142,7 @@ body {
 }
 
 .is-dead #game {
+  transition: filter 0.65s ease, transform 0.9s ease;
   filter: grayscale(0.55) brightness(0.94);
   transform: scale(1.06) rotate(-1deg);
 }

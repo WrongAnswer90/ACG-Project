@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { createHydraulicArm } from './createHydraulicArm.js';
 
 const ARM_SCALE = 2;
+// 按按钮时手臂伸出和收回的速度，越小越慢。
+const BUTTON_ARM_SPEED = 5;
 
 export function createRobotJoints(materials) {
   const group = new THREE.Group();
@@ -9,6 +11,10 @@ export function createRobotJoints(materials) {
   const joints = [];
   const jointMotions = [];
   const colliders = [];
+  const arms = [];
+  const buttonTarget = new THREE.Vector3();
+  let pressingArm = null;
+  let pressAmount = 0;
 
   function addBox(parent, size, position, material) {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
@@ -57,6 +63,7 @@ export function createRobotJoints(materials) {
       type: 'box', object: colliderObject,
       halfExtents: [0.12, initialColliderLength / 2, 0.16],
       resizeWithScale: true,
+      arm: true,
     });
     let extension = 0;
     joints.push({
@@ -127,6 +134,7 @@ export function createRobotJoints(materials) {
     const armEnd = addTelescopicSegment(
       shoulderSpread, `${prefix}-arm-extension`, `${label}手臂伸缩`, 0.4, 0.24, 0.066,
     );
+    arms.push({ side, shoulder, shoulderSpread, extension: joints.at(-1) });
     const wrist = addJoint(
       armEnd, `${prefix}-wrist-pitch`, `${label}腕俯仰`, [0, 0, 0], 'x', -70, 70, 0,
     );
@@ -179,6 +187,36 @@ export function createRobotJoints(materials) {
     group,
     joints,
     colliders,
+    updateButtonPress(target, amount, deltaTime, limitExtension, hand) {
+      if (target && !pressingArm) {
+        group.updateWorldMatrix(true, true);
+        pressingArm = arms.find(arm => arm.side === (hand === 'right' ? 1 : -1));
+        pressingArm.restExtension = pressingArm.extension.getValue();
+      }
+      pressAmount = THREE.MathUtils.damp(pressAmount, target ? amount : 0, BUTTON_ARM_SPEED, deltaTime);
+      if (!pressingArm) return;
+      if (target) pressingArm.target = target.clone();
+      const arm = pressingArm;
+      group.updateWorldMatrix(true, true);
+      buttonTarget.copy(arm.target);
+      group.worldToLocal(buttonTarget);
+      buttonTarget.sub(arm.shoulder.parent.position);
+      const length = Math.max(buttonTarget.length(), 0.001);
+      const pitch = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(Math.atan2(-buttonTarget.z, -buttonTarget.y)), 60, 180);
+      const spread = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(buttonTarget.x / length, -1, 1))), arm.side < 0 ? -90 : -2, arm.side < 0 ? 2 : 90);
+      const pitchJoint = joints.find(joint => joint.name === `${arm.side < 0 ? 'left' : 'right'}-shoulder-pitch`);
+      const spreadJoint = joints.find(joint => joint.name === `${arm.side < 0 ? 'left' : 'right'}-shoulder-spread`);
+      arm.shoulder.rotation.x += pressAmount * (THREE.MathUtils.degToRad(pitch) - pitchJoint.pivot.rotation.x);
+      arm.shoulderSpread.rotation.z += pressAmount * (THREE.MathUtils.degToRad(spread) - spreadJoint.pivot.rotation.z);
+      const extension = THREE.MathUtils.clamp((length - 1.05) / 0.48 * 100, 0, 100);
+      const requestedExtension = THREE.MathUtils.lerp(arm.restExtension, extension, pressAmount);
+      arm.extension.setValue(limitExtension(arm.extension, requestedExtension));
+      if (!target && pressAmount < 0.001) {
+        pressingArm = null;
+        pressAmount = 0;
+      }
+    },
+    get buttonPressActive() { return pressingArm !== null; },
     updateMotion(time, strength) {
       for (const { motion, axis, phase } of jointMotions) {
         motion.rotation[axis] = strength * 0.008 * (

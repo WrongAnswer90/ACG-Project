@@ -2,10 +2,9 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 
 const INTERACTION_DISTANCE = 3.4;
-const FACING_THRESHOLD = Math.cos(THREE.MathUtils.degToRad(55));
-const SLIDE_SPEED = 2.8;
-const CLOSE_CLEARANCE = 0.82;
-const RETREAT_SPEED = 0.45;
+const FACING_THRESHOLD = 0;
+// 门滑动的最大速度，单位为米每秒。
+const SLIDE_SPEED = 4;
 const DOOR_OPEN_TRAVEL = 0.12;
 const CONTACT_CLEARANCE = 0.015;
 
@@ -14,7 +13,6 @@ export function createDoorController(room, physics) {
   const rotation = new THREE.Quaternion();
   const doorDirection = new THREE.Vector3();
   const playerForward = new THREE.Vector3();
-  const faceNormal = new THREE.Vector3();
   const doorVelocity = new THREE.Vector3();
   const doors = (room.doors ?? []).map((definition) => {
     definition.pivot.updateWorldMatrix(true, false);
@@ -28,27 +26,28 @@ export function createDoorController(room, physics) {
         .setFriction(0.5),
       body,
     );
-    return { ...definition, body, collider, slide: 0, targetSlide: 0, paused: false };
+    return {
+      ...definition, body, collider, slide: 0, targetSlide: 0, paused: false,
+      motionStart: 0, motionTime: 0,
+    };
   });
 
   function playerDoorFacing(door, playerPosition) {
-    door.pivot.localToWorld(position.set(0, 0, door.width / 2));
+    const face = playerPosition.x >= door.pivot.position.x ? 1 : -1;
+    const button = door.buttons.find(item => item.face === face);
+    if (!button) return { distance: Infinity, facing: -1 };
+    button.object.getWorldPosition(position);
     doorDirection.set(position.x - playerPosition.x, 0, position.z - playerPosition.z);
     const distance = doorDirection.length();
     if (distance === 0) {
       return { distance, facing: -1 };
     }
     doorDirection.normalize();
-    faceNormal.set(-door.side, 0, 0);
-    if (faceNormal.dot(doorDirection) > 0) {
-      faceNormal.negate();
-    }
-    doorDirection.copy(faceNormal).negate();
     playerForward.set(0, 0, -1).applyQuaternion(physics.playerBody.rotation());
     return { distance, facing: playerForward.dot(doorDirection) };
   }
 
-  function findAvailableDoor() {
+  function findAvailableDoor(requireFacing = true) {
     const translation = physics.playerBody.translation();
     const playerPosition = new THREE.Vector3(translation.x, translation.y, translation.z);
     let nearest = null;
@@ -58,30 +57,12 @@ export function createDoorController(room, physics) {
         continue;
       }
       const { distance, facing } = playerDoorFacing(door, playerPosition);
-      if (distance < nearestDistance && facing >= FACING_THRESHOLD) {
+      if (distance < nearestDistance && (!requireFacing || facing >= FACING_THRESHOLD)) {
         nearest = door;
         nearestDistance = distance;
       }
     }
     return nearest;
-  }
-
-  function retreatIfClose(door) {
-    const translation = physics.playerBody.translation();
-    const playerPosition = new THREE.Vector3(translation.x, translation.y, translation.z);
-    const { distance } = playerDoorFacing(door, playerPosition);
-    if (distance >= CLOSE_CLEARANCE) {
-      return;
-    }
-    playerForward.set(0, 0, -1).applyQuaternion(physics.playerBody.rotation());
-    playerForward.y = 0;
-    playerForward.normalize();
-    const velocity = physics.playerBody.linvel();
-    physics.playerBody.setLinvel({
-      x: -playerForward.x * RETREAT_SPEED,
-      y: velocity.y,
-      z: -playerForward.z * RETREAT_SPEED,
-    }, true);
   }
 
   function syncDoorBody(door) {
@@ -96,16 +77,18 @@ export function createDoorController(room, physics) {
   return {
     doors,
     getAvailableDoor: findAvailableDoor,
+    getNearbyDoor: () => findAvailableDoor(false),
     interact(door = findAvailableDoor()) {
       if (!door || !doors.includes(door) || door.paused || door.slide !== door.targetSlide) {
         return false;
       }
       if (door.targetSlide === 0) {
-        retreatIfClose(door);
         door.targetSlide = door.width - DOOR_OPEN_TRAVEL;
       } else {
         door.targetSlide = 0;
       }
+      door.motionStart = door.slide;
+      door.motionTime = 0;
       return true;
     },
     update(deltaTime) {
@@ -122,13 +105,21 @@ export function createDoorController(room, physics) {
             syncDoorBody(door);
             continue;
           }
+          if (door.paused) {
+            door.motionStart = door.slide;
+            door.motionTime = 0;
+          }
           door.paused = false;
         }
-        const change = THREE.MathUtils.clamp(
-          door.targetSlide - door.slide,
-          -SLIDE_SPEED * deltaTime,
-          SLIDE_SPEED * deltaTime,
-        );
+        const distance = Math.abs(door.targetSlide - door.motionStart);
+        // 三次速度曲线的平均速度是最大速度的四分之一。
+        const duration = distance * 4 / SLIDE_SPEED;
+        door.motionTime = Math.min(door.motionTime + deltaTime, duration);
+        const progress = duration > 0 ? door.motionTime / duration : 1;
+        // 对 v(t) = C * min(t, 2 - t)^3 积分，得到归一化位移。
+        const time = progress * 2;
+        const eased = time <= 1 ? time ** 4 / 2 : 1 - (2 - time) ** 4 / 2;
+        const change = THREE.MathUtils.lerp(door.motionStart, door.targetSlide, eased) - door.slide;
         let travelFraction = 1;
         if (change !== 0) {
           doorVelocity.set(0, 0, change * door.slideDirection / deltaTime)
@@ -147,6 +138,9 @@ export function createDoorController(room, physics) {
           }
         }
         door.slide += change * THREE.MathUtils.clamp(travelFraction, 0, 1);
+        if (progress === 1 && !door.paused) {
+          door.slide = door.targetSlide;
+        }
         syncDoorBody(door);
       }
     },

@@ -91,6 +91,41 @@ export async function createPhysicsWorld(room, player) {
   });
   const playerColliders = colliderBindings.map(({ collider }) => collider);
 
+  function limitArmExtension(joint, requested) {
+    const binding = colliderBindings.find(item => item.definition.object.name === `${joint.name}-collider`);
+    if (!binding) return requested;
+    const previous = joint.getValue();
+    function blocked(value) {
+      joint.setValue(value);
+      binding.definition.object.updateWorldMatrix(true, false);
+      binding.definition.object.matrixWorld.decompose(position, rotation, scale);
+      const half = binding.definition.halfExtents;
+      const shape = new RAPIER.Cuboid(half[0] * scale.x, half[1] * scale.y, half[2] * scale.z);
+      let collision = false;
+      world.forEachCollider(other => {
+        if (collision || other.parent()?.handle === playerBody.handle || other.isSensor()) return;
+        const contact = other.contactShape(shape, position, rotation, 0.02);
+        if (contact && contact.distance < 0.02) collision = true;
+      });
+      return collision;
+    }
+    if (!blocked(requested)) {
+      joint.setValue(previous);
+      return requested;
+    }
+    let low = 0;
+    let high = requested;
+    if (!blocked(low)) {
+      for (let i = 0; i < 12; i++) {
+        const mid = (low + high) / 2;
+        if (blocked(mid)) high = mid;
+        else low = mid;
+      }
+    }
+    joint.setValue(previous);
+    return low;
+  }
+
   function syncPlayerColliders() {
     player.updateWorldMatrix(true, false);
     inversePlayer.copy(player.matrixWorld).invert();
@@ -119,6 +154,7 @@ export async function createPhysicsWorld(room, player) {
     playerCollider: playerColliders[0],
     playerColliders,
     syncPlayerColliders,
+    limitArmExtension,
     fixedTimeStep: 1 / 120,
     hasPlayerGroundContact() {
       return playerColliders.some((playerCollider) => {

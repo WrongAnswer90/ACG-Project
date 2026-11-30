@@ -20,6 +20,12 @@ export function createGameRoom() {
   const buttonMaterial = new THREE.MeshStandardMaterial({ color: 0xd32d30, metalness: 0.2, roughness: 0.35 });
   const buttonPlateGeometry = new THREE.BoxGeometry(0.055, 0.38, 0.36);
   const buttonGeometry = new THREE.CylinderGeometry(0.115, 0.115, 0.045, 32);
+  // 顶灯的亮度、长度和照射范围可在此调整。
+  const ceilingLightIntensity = 180;
+  const ceilingLightLength = 3;
+  const ceilingLightAngle = Math.PI / 3;
+  const lightHousingMaterial = new THREE.MeshStandardMaterial({ color: 0x9da5ab, metalness: 0.5, roughness: 0.45 });
+  const lightPanelMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff });
 
   function addBox(name, size, position, material = wallMaterial, roomId = 'hall') {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
@@ -49,14 +55,42 @@ export function createGameRoom() {
 
   const roomId = (side, z) => `${side}-${z < 0 ? 'north' : 'south'}`;
 
+  function addCeilingLight(x, z, owner) {
+    const fixture = new THREE.Group();
+    fixture.name = `ceiling-light-${owner}-${x}-${z}`;
+    fixture.position.set(x, height - 0.06, z);
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, ceilingLightLength), lightHousingMaterial);
+    fixture.add(housing);
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.025, ceilingLightLength - 0.1), lightPanelMaterial);
+    panel.position.y = -0.073;
+    fixture.add(panel);
+    group.add(fixture);
+    roomObjects.push({ object: fixture, roomId: owner });
+
+    const light = new THREE.SpotLight(0xffffff, ceilingLightIntensity, 20, ceilingLightAngle, 0.5, 2);
+    light.position.set(x, height - 0.2, z);
+    light.target.position.set(x, 0, z);
+    light.castShadow = true;
+    light.shadow.mapSize.set(2048, 2048);
+    light.shadow.camera.near = 0.2;
+    light.shadow.camera.far = 20;
+    light.shadow.bias = -0.0000;
+    // 沿表面法线偏移阴影采样位置，减少物体表面的自阴影条纹。
+    light.shadow.normalBias = 0.02;
+    group.add(light, light.target);
+  }
+
+  // 每个房间单独封顶，以配合现有房间可见性和相机遮挡逻辑。
+  addBox('ceiling-hall', [12, thickness, 16], [0, height + thickness / 2, 0]);
+  for (const z of [-4, 4]) addCeilingLight(0, z, 'hall');
+
   for (const side of [-1, 1]) {
     for (const z of [-4, 4]) {
-      const outerWall = addBox(`outer-side-wall-${side}-${z}`, [thickness / 2, height, 8 + thickness / 2],
+      const id = roomId(side, z);
+      addBox(`ceiling-${id}`, [6, thickness, 8], [side * 9, height + thickness / 2, z], wallMaterial, id);
+      addCeilingLight(side * 9, z, id);
+      addBox(`outer-side-wall-${side}-${z}`, [thickness / 2, height, 8 + thickness / 2],
         [side * (12 + thickness / 4), height / 2, z + Math.sign(z) * thickness / 4], wallMaterial, roomId(side, z));
-      outerWall.userData.junction = {
-        dividerName: `side-room-divider-${side}-${roomId(side, z)}`,
-        faceIndex: z < 0 ? 4 : 5,
-      };
     }
     // 沿墙中心线拼接，隔墙两半及外墙分别归各自房间。
     const outerWallCenter = 12 + thickness / 2;
@@ -108,6 +142,7 @@ export function createGameRoom() {
           doorWidth / 2 + face * (doorWidth / 2 + 0.38),
         );
         const plate = new THREE.Mesh(buttonPlateGeometry, buttonPlateMaterial);
+        plate.castShadow = true;
         plate.receiveShadow = true;
         button.add(plate);
         const cap = new THREE.Mesh(buttonGeometry, buttonMaterial);
@@ -116,14 +151,9 @@ export function createGameRoom() {
         cap.castShadow = true;
         button.add(cap);
         pivot.add(button);
-        buttons.push({ face, object: button });
+        buttons.push({ face, object: button, cap, hand: 'left' });
         const owner = face === -side ? 'hall' : adjacent;
         roomObjects.push({ object: button, roomId: owner });
-        const wall = walls.find(item => item.roomId === owner
-          && item.mesh.name.startsWith(`hall-partition-${side}-`)
-          && Math.abs(item.mesh.position.z - (z + face * (doorWidth / 2 + 0.38)))
-            <= item.mesh.geometry.parameters.depth / 2);
-        wall?.attachments.push(button);
       }
       doors.push({
         pivot, leaf, buttons, side, slideDirection: side, roomIds: ['hall', adjacent],
@@ -144,31 +174,9 @@ export function createGameRoom() {
   reader.position.set(2.35, 1.1, -7.9);
   group.add(reader);
   roomObjects.push({ object: reader, roomId: 'hall' });
-  walls.find(wall => wall.mesh.name === 'outer-north-wall-1').attachments.push(reader);
-  // 同一房间内属于同一面墙的分段共享遮挡状态。
-  for (const wall of walls) {
-    const name = wall.mesh.name;
-    if (name.startsWith('hall-partition-') || name.startsWith('door-lintel-')) {
-      const side = name.match(/^(?:hall-partition|door-lintel)-(-?1)-/)[1];
-      wall.wallId = `partition-${side}-${wall.roomId}`;
-    } else if (name.startsWith('outer-north-wall-') || name === 'access-gate-lintel') {
-      wall.wallId = 'hall-north';
-    } else {
-      wall.wallId = name;
-    }
-  }
-  for (const door of doors) {
-    door.wallIds = door.roomIds.map(id => `partition-${door.side}-${id}`);
-  }
-  const accessGateWallId = 'hall-north';
   group.updateMatrixWorld(true);
   return {
-    group, bounds, occluders, physicsShapes, doors, walls, roomObjects, accessGate, accessGateWallId,
-    roomCenters: {
-      hall: [0, 0, 0],
-      '-1-north': [-9, 0, -4], '-1-south': [-9, 0, 4],
-      '1-north': [9, 0, -4], '1-south': [9, 0, 4],
-    },
+    group, bounds, occluders, physicsShapes, doors, walls, roomObjects, accessGate,
     getRoomId(position) {
       return Math.abs(position.x) <= 6 ? 'hall' : roomId(Math.sign(position.x), position.z);
     },

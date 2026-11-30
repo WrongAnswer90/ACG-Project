@@ -65,6 +65,8 @@ export function createPlayer() {
     bodyAssembly.syncHatch();
   };
   player.userData.colliders = [...bodyAssembly.colliders, ...articulation.colliders];
+  player.userData.updateButtonPress = articulation.updateButtonPress;
+  player.userData.isButtonPressActive = () => articulation.buttonPressActive;
 
   const leftTrack = createTrack();
   const rightTrack = createTrack();
@@ -130,7 +132,8 @@ export function createPlayer() {
     bodyAssembly.applyMotionImpulse(speedChange);
     previousVelocity.copy(linearVelocity);
     movementStrength = THREE.MathUtils.clamp(
-      (Math.abs(forwardSpeed) + Math.abs(turnSpeed) * TRACK_HALF_SPACING) / 2,
+      (Math.hypot(linearVelocity.x, linearVelocity.y, linearVelocity.z)
+        + Math.hypot(angularVelocity.x, angularVelocity.y, angularVelocity.z) * TRACK_HALF_SPACING) / 2,
       0,
       1,
     );
