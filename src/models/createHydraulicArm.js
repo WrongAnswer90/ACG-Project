@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { createBoxGeometryWithWorldUV, createSocketRivetGeometry } from './createPbrMaterial.js';
 
-export function createHydraulicArm({ name, length, travel, radius, materials }) {
+export function createHydraulicArm({ name, length, travel, radius, side = 1, materials }) {
   const group = new THREE.Group();
   group.name = `${name}-hydraulic`;
   const slider = new THREE.Group();
@@ -13,10 +14,10 @@ export function createHydraulicArm({ name, length, travel, radius, materials }) 
   const armDepth = radius * 2;
   const innerScale = 0.8;
 
-  function mesh(parent, meshName, geometry, material, y) {
+  function mesh(parent, meshName, geometry, material, y, x = 0, z = 0) {
     const object = new THREE.Mesh(geometry, material);
     object.name = meshName;
-    object.position.y = y;
+    object.position.set(x, y, z);
     object.castShadow = true;
     object.receiveShadow = true;
     parent.add(object);
@@ -24,9 +25,21 @@ export function createHydraulicArm({ name, length, travel, radius, materials }) 
   }
 
   mesh(group, `${name}-upper-barrel`,
-    new THREE.BoxGeometry(armWidth, upperLength, armDepth), materials.body, -upperLength / 2);
+    createBoxGeometryWithWorldUV(armWidth, upperLength, armDepth, 0.36),
+    materials.arm ?? materials.body, -upperLength / 2);
+
+  const rivetGeometry = createSocketRivetGeometry(0.0075, 0.0036, 0.0055, 16);
+  const rivetMat = materials.rivet ?? materials.dark;
+  for (const ry of [-0.045, -upperLength + 0.045]) {
+    for (const rz of [-armDepth * 0.28, armDepth * 0.28]) {
+      const rivet = mesh(group, `${name}-rivet-${ry}-${rz}`,
+        rivetGeometry, rivetMat, ry, side * (armWidth / 2 + 0.002), rz);
+      rivet.rotation.z = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+    }
+  }
+
   mesh(slider, `${name}-lower-barrel`,
-    new THREE.BoxGeometry(armWidth * innerScale, innerLength, armDepth * innerScale),
+    createBoxGeometryWithWorldUV(armWidth * innerScale, innerLength, armDepth * innerScale, 0.5),
     materials.trim, -length + innerLength / 2);
 
   const end = new THREE.Group();

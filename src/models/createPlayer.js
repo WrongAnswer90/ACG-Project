@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createTrack } from './createTrack.js';
 import { createRobotJoints } from './createRobotJoints.js';
 import { createRobotBody } from './createRobotBody.js';
+import { createRobotPbrMaterial } from './createPbrMaterial.js';
 
 const TRACK_SCALE = 0.28;
 const TRACK_HALF_SPACING = 0.49;
@@ -9,6 +10,7 @@ const PLAYER_HALF_HEIGHT = 0.5;
 const BODY_SCALE = 0.72;
 const BODY_HEIGHT_OFFSET = 0.12;
 const bodyMotionSettings = {
+  restLeanAngle: THREE.MathUtils.degToRad(-6), // 自然状态下的轻微前倾角度（-Z 为前）
   accelerationLean: 1.2, // 启停时的前后俯仰强度
   maxLeanAngle: 0.12, // 惯性俯仰上限，弧度
   verticalVibration: 0.004, // 上下震动幅度，米
@@ -19,24 +21,27 @@ const bodyMotionSettings = {
 
 // 方块原型的局部 -Z 面表示车头方向。
 export function createPlayer() {
-  const sideMaterial = new THREE.MeshStandardMaterial({
-    color: 0xc99b3c,
-    roughness: 0.68,
-    metalness: 0.25,
-  });
-  const frontMaterial = new THREE.MeshStandardMaterial({
-    color: 0xd5aa4d,
-    roughness: 0.68,
-    metalness: 0.15,
-  });
-  const topMaterial = new THREE.MeshStandardMaterial({
-    color: 0xb5bec3,
-    roughness: 0.72,
-    metalness: 0.2,
-  });
-  const darkMaterial = new THREE.MeshStandardMaterial({ color: 0x26333b, roughness: 0.7 });
+  const sideMaterial = createRobotPbrMaterial('bodySide');
+  const backMaterial = createRobotPbrMaterial('bodyBack');
+  const topDeckMaterial = createRobotPbrMaterial('bodyTop');
+  const frontFrameMaterial = createRobotPbrMaterial('bodyFrontFrame');
+  const frontMaterial = createRobotPbrMaterial('frontHatch');
+  const topMaterial = createRobotPbrMaterial('trimSteel');
+  const armMaterial = createRobotPbrMaterial('armOchre');
+  const darkMaterial = createRobotPbrMaterial('darkMetal');
+  const rivetMaterial = createRobotPbrMaterial('rivetSocket');
+  const headArmorMaterial = createRobotPbrMaterial('headArmor');
+  const headHoodMaterial = createRobotPbrMaterial('headHood');
+  const headDarkMaterial = createRobotPbrMaterial('headDark');
   const bodyAssembly = createRobotBody({
-    body: sideMaterial, front: frontMaterial, trim: topMaterial, dark: darkMaterial,
+    body: sideMaterial,
+    back: backMaterial,
+    topDeck: topDeckMaterial,
+    frontFrame: frontFrameMaterial,
+    front: frontMaterial,
+    trim: topMaterial,
+    dark: darkMaterial,
+    rivet: rivetMaterial,
   });
   const body = bodyAssembly.group;
   body.scale.setScalar(BODY_SCALE);
@@ -49,11 +54,29 @@ export function createPlayer() {
   player.add(bodyMotion);
   bodyMotion.add(body);
 
-  const eyeMaterial = new THREE.MeshStandardMaterial({
-    color: 0x74cbd2, emissive: 0x245d68, roughness: 0.3,
+  const eyeMaterial = new THREE.MeshPhysicalMaterial({
+    color: 0x05070a,
+    emissive: 0x000000,
+    roughness: 0.02,
+    metalness: 0.1,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.02,
+    reflectivity: 1.0,
+    ior: 1.55,
+    transparent: true,
+    opacity: 0.68,
+    envMapIntensity: 2.0,
   });
   const articulation = createRobotJoints({
-    body: sideMaterial, trim: topMaterial, dark: darkMaterial, eye: eyeMaterial,
+    body: sideMaterial,
+    arm: armMaterial,
+    trim: topMaterial,
+    dark: darkMaterial,
+    rivet: rivetMaterial,
+    eye: eyeMaterial,
+    headArmor: headArmorMaterial,
+    headHood: headHoodMaterial,
+    headDark: headDarkMaterial,
   });
   articulation.group.scale.setScalar(BODY_SCALE);
   articulation.group.position.y = BODY_HEIGHT_OFFSET;
@@ -78,7 +101,7 @@ export function createPlayer() {
   );
   body.position.sub(bodyMotion.position);
   articulation.group.position.sub(bodyMotion.position);
-  const hingeGeometry = new THREE.CylinderGeometry(0.035, 0.035, 0.012, 16);
+  const hingeGeometry = new THREE.CylinderGeometry(0.055, 0.055, 0.18, 16);
   for (const [track, side, name, label] of [
     [leftTrack, -1, 'left-track', '左履带摆动'],
     [rightTrack, 1, 'right-track', '右履带摆动'],
@@ -101,9 +124,10 @@ export function createPlayer() {
       type: 'convexHull', object: track.group, vertices: track.colliderVertices,
     });
 
+    // 粗壮的驱动桥轴套
     const hinge = new THREE.Mesh(hingeGeometry, darkMaterial);
     hinge.rotation.z = Math.PI / 2;
-    hinge.position.x = side * 0.006;
+    hinge.position.x = side * 0.04;
     hinge.castShadow = true;
     hinge.receiveShadow = true;
     pivot.add(hinge);
@@ -114,6 +138,7 @@ export function createPlayer() {
   const forward = new THREE.Vector3();
   const up = new THREE.Vector3();
   const previousVelocity = new THREE.Vector3();
+  bodyMotion.rotation.x = bodyMotionSettings.restLeanAngle;
   let motionTime = 0;
   let movementStrength = 0;
   let vibrationStrength = 0;
@@ -160,7 +185,8 @@ export function createPlayer() {
     bodyMotion.position.y = -PLAYER_HALF_HEIGHT - 0.015 * TRACK_SCALE
       + leftTrack.mountPoint.y * TRACK_SCALE
       + vibrationStrength * bodyMotionSettings.verticalVibration * Math.sin(motionTime * 67);
-    bodyMotion.rotation.x = bodyPitch
+    bodyMotion.rotation.x = bodyMotionSettings.restLeanAngle
+      + bodyPitch
       + vibrationStrength * bodyMotionSettings.pitchVibration * Math.sin(motionTime * 59);
     bodyMotion.rotation.z = vibrationStrength * bodyMotionSettings.rollVibration * Math.sin(motionTime * 73 + 0.8);
     articulation.updateMotion(motionTime, vibrationStrength);

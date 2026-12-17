@@ -13,6 +13,14 @@ import { createDeathDetector } from './systems/createDeathDetector.js';
 import { startTrackDebug } from './debug/startTrackDebug.js';
 import { createColliderDebug } from './debug/createColliderDebug.js';
 import { createDoorController } from './systems/createDoorController.js';
+import { createMotionBlur } from './systems/createMotionBlur.js';
+
+// 全局画面动态模糊参数（与履带专属动态模糊独立）
+const globalMotionBlurSettings = {
+  enabled: false,
+  intensity: 0.62,  // 基础模糊拖尾强度 [0, 0.92]
+  speedScale: 1.0,  // 速度响应系数 [0, 2]
+};
 
 // 临时履带调试入口，改为 false 即可恢复原游戏和开始菜单。
 const TRACK_DEBUG = false;
@@ -74,6 +82,7 @@ async function startGame(mode = 'game') {
     </div>
     <div class="hud" hidden>
       <h1>主角原型</h1>
+      <p id="fps-status">当前帧率：采样中…</p>
       <p>W 前进 · S 后退 · A/D 转向 · Shift 加速 · 按住 E 开关门 · 点击锁定鼠标 · 鼠标环绕观察 · 滚轮调整远近 · Esc 释放</p>
       <p id="pointer-status" role="status">点击画面开始控制视角</p>
       <p id="keyboard-status" role="status">当前按键：无</p>
@@ -92,6 +101,18 @@ async function startGame(mode = 'game') {
       <label class="collision-control" for="hand-radius">
         圆柱半径 <input id="hand-radius" type="range" min="0.1" max="3" step="0.01">
         <output id="hand-radius-value"></output>
+      </label>
+      <label class="collision-control">
+        <input id="motion-blur-enabled" type="checkbox" checked>
+        启用动态模糊
+      </label>
+      <label class="collision-control" for="motion-blur-intensity">
+        模糊强度 <input id="motion-blur-intensity" type="range" min="0" max="0.92" step="0.02" value="0.62">
+        <output id="motion-blur-intensity-value">0.62</output>
+      </label>
+      <label class="collision-control" for="motion-blur-speed">
+        速度响应 <input id="motion-blur-speed" type="range" min="0" max="2" step="0.05" value="1.00">
+        <output id="motion-blur-speed-value">1.00</output>
       </label>
       <details class="joint-controls" open>
         <summary>关节控制（Esc 释放鼠标后拖动滑块）</summary>
@@ -188,6 +209,28 @@ async function startGame(mode = 'game') {
     canvas: document.querySelector('#game'),
     antialias: true,
   });
+  const motionBlur = createMotionBlur(renderer, globalMotionBlurSettings);
+  const motionBlurEnabledInput = document.querySelector('#motion-blur-enabled');
+  const motionBlurIntensityInput = document.querySelector('#motion-blur-intensity');
+  const motionBlurIntensityValue = document.querySelector('#motion-blur-intensity-value');
+  const motionBlurSpeedInput = document.querySelector('#motion-blur-speed');
+  const motionBlurSpeedValue = document.querySelector('#motion-blur-speed-value');
+
+  motionBlurEnabledInput.checked = globalMotionBlurSettings.enabled;
+  motionBlurIntensityInput.value = String(globalMotionBlurSettings.intensity);
+  motionBlurSpeedInput.value = String(globalMotionBlurSettings.speedScale);
+
+  function updateMotionBlurSettings() {
+    motionBlur.params.enabled = motionBlurEnabledInput.checked;
+    motionBlur.params.intensity = Number(motionBlurIntensityInput.value);
+    motionBlur.params.speedScale = Number(motionBlurSpeedInput.value);
+    motionBlurIntensityValue.textContent = motionBlur.params.intensity.toFixed(2);
+    motionBlurSpeedValue.textContent = motionBlur.params.speedScale.toFixed(2);
+  }
+  motionBlurEnabledInput.addEventListener('change', updateMotionBlurSettings);
+  motionBlurIntensityInput.addEventListener('input', updateMotionBlurSettings);
+  motionBlurSpeedInput.addEventListener('input', updateMotionBlurSettings);
+  updateMotionBlurSettings();
   const impactVignette = document.querySelector('.impact-vignette');
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -197,13 +240,14 @@ async function startGame(mode = 'game') {
   const doorPrompt = document.querySelector('#door-prompt');
   const promptPosition = new THREE.Vector3();
   const pressTarget = new THREE.Vector3();
+  const lookTarget = new THREE.Vector3();
   let pressingButton = false;
   let pressProgress = 0;
   let heldDoor = null;
   let holdStartedAt = 0;
   let holdTriggered = false;
   const DOOR_HOLD_DURATION = 700;
-  const DOOR_BUTTON_DISTANCE = 1.5;
+  const DOOR_BUTTON_DISTANCE = 2;
   // 人物中心到门所在墙面小于此距离时，E 显示为灰色。
   const MIN_WALL_DISTANCE = 0.92;
   const DOOR_WALL_HALF_THICKNESS = 0.175;
@@ -327,7 +371,7 @@ async function startGame(mode = 'game') {
   function updateColliderVisibility() {
     colliderDebug.group.visible = showColliders.checked && !dead;
     colliderDebug.update();
-    renderer.render(scene, camera);
+    motionBlur.render(scene, camera, 0, 1 / 60);
   }
   showColliders.addEventListener('change', updateColliderVisibility);
   const deathScreen = document.querySelector('.death-screen');
@@ -337,6 +381,7 @@ async function startGame(mode = 'game') {
   const retryGame = () => startGame(mode);
   retryButton.addEventListener('click', retryGame);
   const keyboardStatus = document.querySelector('#keyboard-status');
+  const fpsStatus = document.querySelector('#fps-status');
   const pointerStatus = document.querySelector('#pointer-status');
   const angleStatus = document.querySelector('#angle-status');
   const velocityStatus = document.querySelector('#velocity-status');
@@ -345,7 +390,7 @@ async function startGame(mode = 'game') {
   const movementKeys = ['KeyW', 'KeyA', 'KeyS', 'KeyD'];
   const rawAngularVelocity = new THREE.Vector3();
   // 单个物理步的线速度突变阈值，以及事件最短间隔。
-  const IMPACT_LINEAR_THRESHOLD = 4;
+  const IMPACT_LINEAR_THRESHOLD = 8;
   const IMPACT_COOLDOWN = 0.3;
   const impactPreviousVelocity = new THREE.Vector3().copy(physics.playerBody.linvel());
   let impactCooldown = 0;
@@ -380,11 +425,13 @@ async function startGame(mode = 'game') {
   function resize() {
     const width = app.clientWidth;
     const height = app.clientHeight;
+    const pixelRatio = Math.min(window.devicePixelRatio, 2);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(pixelRatio);
     renderer.setSize(width, height);
-    renderer.render(scene, camera);
+    motionBlur.setSize(width, height, pixelRatio);
+    motionBlur.render(scene, camera, 0, 1 / 60);
   }
 
   function onDebugKeyDown(event) {
@@ -410,6 +457,8 @@ async function startGame(mode = 'game') {
 
   let previousTime;
   let physicsAccumulator = 0;
+  let fpsSampleStart;
+  let fpsFrameCount = 0;
 
   // 固定步长更新物理，再同步机器人模型和相机，最后绘制。
   function frame(time) {
@@ -518,8 +567,11 @@ async function startGame(mode = 'game') {
     pressingButton = doorInteraction.pressing;
     pressProgress = pressingButton ? 1 : 0;
     if (pressingButton) doorInteraction.target.getWorldPosition(pressTarget);
+    const lookingAtButton = doorInteraction.looking;
+    if (lookingAtButton) doorInteraction.target.getWorldPosition(lookTarget);
     player.userData.updateButtonPress(pressingButton ? pressTarget : null, pressProgress, deltaTime,
-      physics.limitArmExtension, doorInteraction.hand);
+      physics.limitArmExtension, doorInteraction.hand, lookingAtButton ? lookTarget : null);
+    const mouseDeltaSpeed = Math.hypot(input.mouse.deltaX, input.mouse.deltaY) / 28;
     doorInteraction.finishIfReached();
     input.resetMouseMovement();
 
@@ -543,7 +595,23 @@ async function startGame(mode = 'game') {
     rawAngularVelocityStatus.textContent = `物理步后角速度：${formatVector(rawAngularVelocity)} rad/s`;
     angularVelocityStatus.textContent = `角速度：${formatVector(physics.playerBody.angvel())} rad/s`;
     colliderDebug.update();
-    renderer.render(scene, camera);
+    const lv = physics.playerBody.linvel();
+    const av = physics.playerBody.angvel();
+    const motionSpeed = Math.max(
+      Math.hypot(lv.x, lv.y, lv.z) / 3.5,
+      Math.hypot(av.x, av.y, av.z) / 2.5,
+      mouseDeltaSpeed,
+    );
+    motionBlur.render(scene, camera, motionSpeed, deltaTime);
+    // 用渲染循环的真实时间间隔统计，每半秒更新一次。
+    fpsSampleStart ??= time;
+    const fpsSampleDuration = time - fpsSampleStart;
+    if (fpsSampleDuration >= 500) {
+      fpsStatus.textContent = `当前帧率：${(fpsFrameCount * 1000 / fpsSampleDuration).toFixed(1)} FPS`;
+      fpsSampleStart = time;
+      fpsFrameCount = 0;
+    }
+    fpsFrameCount += 1;
     if (dead) {
       renderer.setAnimationLoop(null);
     }
@@ -559,12 +627,16 @@ async function startGame(mode = 'game') {
     input.dispose();
     physics.dispose();
     jointSliders.removeEventListener('input', onJointInput);
+    motionBlurEnabledInput.removeEventListener('change', updateMotionBlurSettings);
+    motionBlurIntensityInput.removeEventListener('input', updateMotionBlurSettings);
+    motionBlurSpeedInput.removeEventListener('input', updateMotionBlurSettings);
     showColliders.removeEventListener('change', updateColliderVisibility);
     window.removeEventListener('keydown', onDebugKeyDown);
     window.removeEventListener('keydown', onDoorPromptKeyDown);
     window.removeEventListener('resize', resize);
     returnMenuButton.removeEventListener('click', showMainMenu);
     retryButton.removeEventListener('click', retryGame);
+    motionBlur.dispose();
     disposeScene(scene);
     renderer.dispose();
   };

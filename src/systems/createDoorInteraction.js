@@ -134,6 +134,7 @@ export function createDoorInteraction(player, physics, doorController) {
   return {
     start, update, stop, finishIfReached,
     get active() { return action !== null; },
+    get looking() { return action !== null && action.phase !== 'return'; },
     get pressing() { return action?.phase === 'press' || action?.phase === 'button'; },
     get hand() { return action?.button.hand; },
     get target() { return action?.button.object ?? null; },

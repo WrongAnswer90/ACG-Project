@@ -45,7 +45,7 @@ export function createThirdPersonCamera(player, room, doorController) {
   function updatePosition(deltaTime = 0) {
     target.copy(player.position).add(targetOffset);
     // 跟随点带少量滞后，吸收主角启停带来的突变。
-    const frequency = 10;
+    const frequency = 12*2;
     const decay = Math.exp(-frequency * deltaTime);
     followError.copy(followTarget).sub(target);
     followStep.copy(followVelocity).addScaledVector(followError, frequency).multiplyScalar(deltaTime);

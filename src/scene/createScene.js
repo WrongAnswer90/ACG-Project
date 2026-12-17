@@ -27,7 +27,7 @@ export function createScene({ outdoorLighting = true } = {}) {
     scene.add(sun);
   } else {
     // 正式场景的室内环境光强度。
-    const indoorAmbientIntensity = 0.45;
+    const indoorAmbientIntensity = 0.95;
     scene.add(new THREE.AmbientLight(0xffffff, indoorAmbientIntensity));
   }
 

@@ -14,7 +14,13 @@ export function createGameRoom() {
   const doorWidth = 2.2;
   const doorHeight = 3.4;
   const wallMaterial = new THREE.MeshStandardMaterial({ color: 0x83909c, roughness: 0.85 });
-  const doorMaterial = new THREE.MeshStandardMaterial({ color: 0xc8d0d5, metalness: 0.9, roughness: 0.24 });
+  const doorMaterial = new THREE.MeshPhysicalMaterial({
+    color: 0xeef3f7,
+    metalness: 0.78,
+    roughness: 0.2,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.15,
+  });
   const trimMaterial = new THREE.MeshStandardMaterial({ color: 0x303d48, metalness: 0.6, roughness: 0.45 });
   const buttonPlateMaterial = new THREE.MeshStandardMaterial({ color: 0xf5f5f2, roughness: 0.4 });
   const buttonMaterial = new THREE.MeshStandardMaterial({ color: 0xd32d30, metalness: 0.2, roughness: 0.35 });
@@ -71,12 +77,12 @@ export function createGameRoom() {
     light.position.set(x, height - 0.2, z);
     light.target.position.set(x, 0, z);
     light.castShadow = true;
-    light.shadow.mapSize.set(2048, 2048);
+    light.shadow.mapSize.set(4096, 4096);
     light.shadow.camera.near = 0.2;
     light.shadow.camera.far = 20;
     light.shadow.bias = -0.0000;
     // 沿表面法线偏移阴影采样位置，减少物体表面的自阴影条纹。
-    light.shadow.normalBias = 0.02;
+    light.shadow.normalBias = 0.00;
     group.add(light, light.target);
   }
 
