@@ -8,6 +8,10 @@ const BUTTON_ARM_SPEED = 5;
 // 按按钮时头部转向按钮的速度，以及按完后头部摆回的速度（稍慢）。
 const HEAD_LOOK_SPEED = 7;
 const HEAD_RETURN_SPEED = 2;
+// 头部转动最大角度限制（避免与车身穿模）。
+const HEAD_MAX_YAW = THREE.MathUtils.degToRad(60);
+const HEAD_MIN_PITCH = THREE.MathUtils.degToRad(-18);
+const HEAD_MAX_PITCH = THREE.MathUtils.degToRad(26);
 
 // 自然静止状态下的待机动作参数：头部间歇性偏转观察，手部保持持续的极细微呼吸摆动
 export const idleMotionSettings = {
@@ -105,7 +109,7 @@ export function createRobotJoints(materials) {
     });
     let extension = 0;
     joints.push({
-      name, label, pivot: hydraulic.slider, axis: 'y', min: 0, max: 100, unit: '%',
+      name, label, pivot: hydraulic.slider, axis: 'y', min: -50, max: 100, unit: '%',
       getValue: () => extension,
       setValue(value) {
         extension = value;
@@ -122,19 +126,19 @@ export function createRobotJoints(materials) {
   const headHoodMat = materials.headHood ?? materials.trim;
   const headDarkMat = materials.headDark ?? materials.dark;
 
-  const neckYaw = addJoint(group, 'neck-yaw', '颈部左右', [0, 0.52, 0], 'y', -100, 100);
+  const neckYaw = addJoint(group, 'neck-yaw', '颈部左右', [0, 0.52, 0], 'y', -75, 75);
   // 云台圆形转盘底座
   const neckBase = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.13, 0.035, 24), headDarkMat);
   neckBase.position.y = 0.01;
   neckBase.castShadow = true;
   neckYaw.add(neckBase);
-  const neckPitch = addJoint(neckYaw, 'neck-pitch', '颈部前后', [0, 0.03, 0], 'x', -35, 40, -6);
+  const neckPitch = addJoint(neckYaw, 'neck-pitch', '颈部前后', [0, 0.03, 0], 'x', -18, 25, -6);
   // 短粗机械云台立柱与 U 形叉架
   addBox(neckPitch, [0.12, 0.09, 0.12], [0, 0.045, 0], headDarkMat, 0.25);
   for (const side of [-1, 1]) {
     addBox(neckPitch, [0.025, 0.09, 0.08], [side * 0.075, 0.08, 0], headHoodMat, 0.2);
   }
-  const head = addJoint(neckPitch, 'head-pitch', '头部俯仰', [0, 0.115, 0], 'x', -45, 45, 6);
+  const head = addJoint(neckPitch, 'head-pitch', '头部俯仰', [0, 0.115, 0], 'x', -20, 28, 6);
   const pitchAxle = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.21, 24), headDarkMat);
   pitchAxle.rotation.z = Math.PI / 2;
   pitchAxle.castShadow = true;
@@ -145,7 +149,7 @@ export function createRobotJoints(materials) {
     gimbalCap.position.set(side * 0.105, 0, 0);
     head.add(gimbalCap);
   }
-  const headRoll = addJoint(head, 'head-roll', '头部侧倾', [0, 0, 0], 'z', -25, 25);
+  const headRoll = addJoint(head, 'head-roll', '头部侧倾', [0, 0, 0], 'z', -15, 15);
   headRoll.scale.setScalar(1.22);
 
   // 方案 B 侧视主体轮廓（Z-Y 平面，沿 X 挤压）：保留后脑勺右上角直角，仅保留底部微倒角
@@ -255,12 +259,12 @@ export function createRobotJoints(materials) {
   const ryTop = 0.338;
   const ryBase = 0.278;
 
-  // 4 个角弯曲插入顶面的圆管弯头 + 4 条水平圆筒边
+  // 4 个角弯曲插入顶面的圆管弯头 + 转角封口球节 + 4 条水平圆筒边
   const cornerCoords = [
     [-rx, rzF], [rx, rzF], [rx, rzB], [-rx, rzB],
   ];
+  const cornerSphereGeo = new THREE.SphereGeometry(0.0132, 12, 10);
   for (const [cx, cz] of cornerCoords) {
-    const sx = Math.sign(cx);
     const sz = Math.sign(cz);
     const legCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(cx, ryBase, cz + sz * 0.025),
@@ -270,6 +274,11 @@ export function createRobotJoints(materials) {
     const leg = new THREE.Mesh(new THREE.TubeGeometry(legCurve, 12, 0.013, 10, false), headDarkMat);
     leg.castShadow = true;
     headRoll.add(leg);
+
+    const cornerCap = new THREE.Mesh(cornerSphereGeo, headDarkMat);
+    cornerCap.position.set(cx, ryTop, cz);
+    cornerCap.castShadow = true;
+    headRoll.add(cornerCap);
   }
   const barLenX = rx * 2;
   const barLenZ = rzB - rzF;
@@ -398,7 +407,7 @@ export function createRobotJoints(materials) {
       [0, 0, 0], 'z', side < 0 ? -90 : -2, side < 0 ? 2 : 90, side * 5,
     );
     const armEnd = addTelescopicSegment(
-      shoulderSpread, `${prefix}-arm-extension`, `${label}手臂伸缩`, 0.4, 0.24, 0.055, side,
+      shoulderSpread, `${prefix}-arm-extension`, `${label}手臂伸缩`, 0.4, 0.16, 0.055, side,
     );
     arms.push({ side, shoulder, shoulderSpread, extension: joints.at(-1) });
     // 手腕连接处 3D 金属轴环
@@ -470,13 +479,13 @@ export function createRobotJoints(materials) {
         const basePitch = headPitchJoint ? headPitchJoint.pivot.rotation.x : 0;
         const targetYaw = THREE.MathUtils.clamp(
           Math.atan2(-dx, -dz) - baseYaw,
-          THREE.MathUtils.degToRad(-100) - baseYaw,
-          THREE.MathUtils.degToRad(100) - baseYaw,
+          -HEAD_MAX_YAW - baseYaw,
+          HEAD_MAX_YAW - baseYaw,
         );
         const targetPitch = THREE.MathUtils.clamp(
           Math.atan2(dy, horiz) - basePitch,
-          THREE.MathUtils.degToRad(-45) - basePitch,
-          THREE.MathUtils.degToRad(45) - basePitch,
+          HEAD_MIN_PITCH - basePitch,
+          HEAD_MAX_PITCH - basePitch,
         );
         headLookYaw = THREE.MathUtils.damp(headLookYaw, targetYaw, HEAD_LOOK_SPEED, deltaTime);
         headLookPitch = THREE.MathUtils.damp(headLookPitch, targetPitch, HEAD_LOOK_SPEED, deltaTime);
@@ -503,13 +512,13 @@ export function createRobotJoints(materials) {
       group.worldToLocal(buttonTarget);
       buttonTarget.sub(arm.shoulder.parent.position);
       const length = Math.max(buttonTarget.length(), 0.001);
-      const pitch = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(Math.atan2(-buttonTarget.z, -buttonTarget.y)), 60, 180);
+      const pitch = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(Math.atan2(-buttonTarget.z, -buttonTarget.y)), 15, 180);
       const spread = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(buttonTarget.x / length, -1, 1))), arm.side < 0 ? -90 : -2, arm.side < 0 ? 2 : 90);
       const pitchJoint = joints.find(joint => joint.name === `${arm.side < 0 ? 'left' : 'right'}-shoulder-pitch`);
       const spreadJoint = joints.find(joint => joint.name === `${arm.side < 0 ? 'left' : 'right'}-shoulder-spread`);
       arm.shoulder.rotation.x += pressAmount * (THREE.MathUtils.degToRad(pitch) - pitchJoint.pivot.rotation.x);
       arm.shoulderSpread.rotation.z += pressAmount * (THREE.MathUtils.degToRad(spread) - spreadJoint.pivot.rotation.z);
-      const extension = THREE.MathUtils.clamp((length - 1.05) / 0.48 * 100, 0, 100);
+      const extension = THREE.MathUtils.clamp((length - 1.05) / 0.32 * 100, -50, 100);
       const requestedExtension = THREE.MathUtils.lerp(arm.restExtension, extension, pressAmount);
       arm.extension.setValue(limitExtension(arm.extension, requestedExtension));
       if (!target && pressAmount < 0.001) {
@@ -518,12 +527,19 @@ export function createRobotJoints(materials) {
       }
     },
     get buttonPressActive() { return pressingArm !== null; },
-    updateMotion(time, strength) {
+    setGrip(hand, targetValue, deltaTime) {
+      const joint = joints.find(item => item.name === `${hand}-grip`);
+      if (!joint) return;
+      const next = THREE.MathUtils.damp(joint.getValue(), targetValue, 12, deltaTime);
+      joint.setValue(Math.abs(next - targetValue) < 0.2 ? targetValue : next);
+    },
+    updateMotion(time, strength, driveHeadYaw = 0) {
       const dt = lastMotionTime === null ? 0 : THREE.MathUtils.clamp(time - lastMotionTime, 0, 0.1);
       lastMotionTime = time;
 
       const isIdle = idleMotionSettings.enabled && !pressingArm && pressAmount < 0.01
-        && Math.abs(headLookYaw) < 0.01 && Math.abs(headLookPitch) < 0.01 && strength < 0.04;
+        && Math.abs(headLookYaw) < 0.01 && Math.abs(headLookPitch) < 0.01
+        && Math.abs(driveHeadYaw) < 0.01 && strength < 0.04;
       idleStrength = THREE.MathUtils.lerp(idleStrength, isIdle ? 1 : 0, idleMotionSettings.fadeSpeed);
 
       if (!isIdle) {
@@ -569,6 +585,9 @@ export function createRobotJoints(materials) {
           Math.sin(time * 61 + phase) * 0.7
           + Math.sin(time * 89 + phase * 0.6) * 0.3
         );
+        if (name === 'neck-yaw') {
+          angle += driveHeadYaw;
+        }
         if (idleStrength > 0.001) {
           if (name === 'neck-yaw') angle += idleStrength * headYaw;
           else if (name === 'head-roll') angle += idleStrength * headRoll;

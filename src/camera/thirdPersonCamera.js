@@ -27,6 +27,12 @@ export function createThirdPersonCamera(player, room, doorController) {
   const raycaster = new THREE.Raycaster();
   const intersections = [];
   let currentDistance = zoomDistance;
+  let introActive = true;
+  let introStarted = false;
+  let introElapsed = 0;
+  const INTRO_DURATION = 1.8;
+  const INTRO_DISTANCE_OFFSET = -4.4;
+  const INTRO_PITCH_OFFSET = THREE.MathUtils.degToRad(-22);
   const previousVelocity = new THREE.Vector3();
   const forward = new THREE.Vector3();
   const shakePitch = { value: 0, target: 0, velocity: 0 };
@@ -53,7 +59,22 @@ export function createThirdPersonCamera(player, room, doorController) {
     followVelocity.addScaledVector(followStep, -frequency).multiplyScalar(decay);
 
     // 将小幅震动计入实际视角。
-    const displayedPitch = pitch.value + shakePitch.value
+    let introDistOffset = 0;
+    let introPitchOffset = 0;
+    if (introActive) {
+      if (introStarted && deltaTime > 0) {
+        introElapsed = Math.min(introElapsed + deltaTime, INTRO_DURATION);
+      }
+      const t = introElapsed / INTRO_DURATION;
+      const easeInOut = t * t * t * (t * (t * 6 - 15) + 10);
+      introDistOffset = INTRO_DISTANCE_OFFSET * (1 - easeInOut);
+      introPitchOffset = INTRO_PITCH_OFFSET * (1 - easeInOut);
+      if (introElapsed >= INTRO_DURATION) {
+        introActive = false;
+      }
+    }
+
+    const displayedPitch = pitch.value + introPitchOffset + shakePitch.value
       + (shakeStrength * 0.0015 + impactStrength * 0.012) * Math.sin(shakeTime * 47);
     const displayedYaw = yaw.value + (shakeStrength * 0.001 + impactStrength * 0.009) * Math.sin(shakeTime * 53 + 0.7);
     direction.set(
@@ -63,9 +84,10 @@ export function createThirdPersonCamera(player, room, doorController) {
     );
     visibility.update(player.position);
     room.group.updateMatrixWorld(true);
+    const desiredDistance = Math.max(minZoomDistance, zoomDistance + introDistOffset);
     raycaster.set(followTarget, direction);
     raycaster.near = 0;
-    raycaster.far = zoomDistance;
+    raycaster.far = desiredDistance;
     const nearHalfHeight = camera.near * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
     const clearance = Math.max(0.2, Math.hypot(nearHalfHeight * camera.aspect, nearHalfHeight, camera.near));
     const visibleOccluders = room.occluders.filter(object => {
@@ -79,9 +101,11 @@ export function createThirdPersonCamera(player, room, doorController) {
       ? Math.max(camera.near, intersections[0].distance - clearance)
       : Infinity;
     intersections.length = 0;
-    const allowedDistance = Math.min(zoomDistance, collisionDistance);
+    const allowedDistance = Math.min(desiredDistance, collisionDistance);
     const recovery = 1 - Math.exp(-8 * deltaTime);
-    currentDistance = Math.min(allowedDistance, THREE.MathUtils.lerp(currentDistance, allowedDistance, recovery));
+    currentDistance = introActive
+      ? allowedDistance
+      : Math.min(allowedDistance, THREE.MathUtils.lerp(currentDistance, allowedDistance, recovery));
     camera.position.copy(followTarget).addScaledVector(direction, currentDistance);
     camera.lookAt(followTarget);
     camera.rotateZ((shakeStrength * 0.0018 + impactStrength * 0.01) * Math.sin(shakeTime * 37));
@@ -103,6 +127,23 @@ export function createThirdPersonCamera(player, room, doorController) {
 
     get zoomDistance() {
       return zoomDistance;
+    },
+
+    startIntro() {
+      introStarted = true;
+    },
+
+    updateBoostFov(active, deltaTime) {
+      const targetFov = active ? 57 : 50;
+      if (Math.abs(camera.fov - targetFov) < 0.02) {
+        if (camera.fov !== targetFov) {
+          camera.fov = targetFov;
+          camera.updateProjectionMatrix();
+        }
+        return;
+      }
+      camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 6, deltaTime);
+      camera.updateProjectionMatrix();
     },
 
     triggerImpact(strength) {

@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  createRobotPbrMaterial,
+  createBoxGeometryWithWorldUV,
+  applyTriplanarUV,
+} from '../models/createPbrMaterial.js';
 
 export function createGameRoom() {
   const bounds = { minX: -12, maxX: 12, minZ: -8, maxZ: 8 };
@@ -180,12 +185,125 @@ export function createGameRoom() {
   reader.position.set(2.35, 1.1, -7.9);
   group.add(reader);
   roomObjects.push({ object: reader, roomId: 'hall' });
+
+  // 场地中央可拾取的 12V 老式工业电池（仿图 2 造型，所有面带做旧 PBR 贴图，并带碰撞体积）
+  const batteryBodyMat = createRobotPbrMaterial('batteryBody');
+  const batteryTapeMat = createRobotPbrMaterial('batteryTape');
+  const batteryTopMat = createRobotPbrMaterial('batteryTop');
+  const batteryRimMat = createRobotPbrMaterial('headArmor');
+  const batteryDarkMat = createRobotPbrMaterial('headDark');
+
+  function createRoundedRectExtrude(width, depth, height, radius = 0.018) {
+    const hw = width / 2 - radius;
+    const hd = depth / 2 - radius;
+    const shape = new THREE.Shape();
+    shape.moveTo(-hw, -depth / 2);
+    shape.lineTo(hw, -depth / 2);
+    shape.quadraticCurveTo(width / 2, -depth / 2, width / 2, -hd);
+    shape.lineTo(width / 2, hd);
+    shape.quadraticCurveTo(width / 2, depth / 2, hw, depth / 2);
+    shape.lineTo(-hw, depth / 2);
+    shape.quadraticCurveTo(-width / 2, depth / 2, -width / 2, hd);
+    shape.lineTo(-width / 2, -hd);
+    shape.quadraticCurveTo(-width / 2, -depth / 2, -hw, -depth / 2);
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: height,
+      bevelEnabled: false,
+      curveSegments: 8,
+    });
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(0, -height / 2, 0);
+    return applyTriplanarUV(geo, 0.24);
+  }
+
+  const batW = 0.13;
+  const batH = 0.175;
+  const batD = 0.08;
+  const shellGeo = createRoundedRectExtrude(batW, batD, batH, 0.012);
+  const rimGeo = createRoundedRectExtrude(batW + 0.01, batD + 0.01, 0.011, 0.014);
+  const tapeGeo = createRoundedRectExtrude(batW + 0.007, batD + 0.007, 0.054, 0.013);
+  const topPlateGeo = createBoxGeometryWithWorldUV(batW - 0.012, 0.007, batD - 0.012, 0.12);
+  const posPostGeo = applyTriplanarUV(new THREE.CylinderGeometry(0.01, 0.011, 0.02, 16), 0.08);
+  const negBaseGeo = createBoxGeometryWithWorldUV(0.018, 0.006, 0.018, 0.06);
+  const wireCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.034, batH / 2 + 0.006, 0),
+    new THREE.Vector3(-0.037, batH / 2 + 0.022, 0.003),
+    new THREE.Vector3(-0.045, batH / 2 + 0.036, 0.009),
+  ]);
+  const wireGeo = applyTriplanarUV(new THREE.TubeGeometry(wireCurve, 10, 0.004, 8, false), 0.06);
+  const wireTipGeo = applyTriplanarUV(new THREE.CylinderGeometry(0.002, 0.0032, 0.012, 8), 0.04);
+
+  function createBatteryPickup(id, x, z) {
+    const pickupBattery = new THREE.Group();
+    pickupBattery.name = id;
+    pickupBattery.position.set(x, batH / 2 + 0.002, z);
+
+    const batteryShell = new THREE.Mesh(shellGeo, batteryBodyMat);
+    batteryShell.castShadow = true;
+    batteryShell.receiveShadow = true;
+    pickupBattery.add(batteryShell);
+
+    for (const ry of [batH / 2 - 0.005, -batH / 2 + 0.003]) {
+      const rim = new THREE.Mesh(rimGeo, batteryRimMat);
+      rim.position.y = ry;
+      rim.castShadow = true;
+      rim.receiveShadow = true;
+      pickupBattery.add(rim);
+    }
+
+    const tapeBand = new THREE.Mesh(tapeGeo, batteryTapeMat);
+    tapeBand.position.y = -0.008;
+    tapeBand.castShadow = true;
+    tapeBand.receiveShadow = true;
+    pickupBattery.add(tapeBand);
+
+    const topPlate = new THREE.Mesh(topPlateGeo, batteryTopMat);
+    topPlate.position.y = batH / 2 - 0.001;
+    topPlate.receiveShadow = true;
+    pickupBattery.add(topPlate);
+
+    const posPost = new THREE.Mesh(posPostGeo, batteryBodyMat);
+    posPost.position.set(0.034, batH / 2 + 0.01, 0);
+    posPost.castShadow = true;
+    pickupBattery.add(posPost);
+
+    const negBase = new THREE.Mesh(negBaseGeo, batteryRimMat);
+    negBase.position.set(-0.034, batH / 2 + 0.003, 0);
+    pickupBattery.add(negBase);
+
+    const wireMesh = new THREE.Mesh(wireGeo, batteryDarkMat);
+    wireMesh.castShadow = true;
+    pickupBattery.add(wireMesh);
+
+    const wireTip = new THREE.Mesh(wireTipGeo, batteryRimMat);
+    wireTip.position.set(-0.048, batH / 2 + 0.041, 0.011);
+    wireTip.rotation.set(0.3, 0, 0.45);
+    pickupBattery.add(wireTip);
+
+    group.add(pickupBattery);
+    roomObjects.push({ object: pickupBattery, roomId: 'hall' });
+    return {
+      id,
+      object: pickupBattery,
+      halfExtents: [batW / 2 + 0.002, batH / 2 + 0.002, batD / 2 + 0.002],
+      collected: false,
+    };
+  }
+
+  // 在大厅靠边四角分开放置 4 个电池
+  const pickups = [
+    createBatteryPickup('hall-battery-nw', -4.4, -5.8),
+    createBatteryPickup('hall-battery-ne', 4.4, -5.8),
+    createBatteryPickup('hall-battery-sw', -4.6, 5.4),
+    createBatteryPickup('hall-battery-se', 4.6, 5.4),
+  ];
+
   group.updateMatrixWorld(true);
   return {
-    group, bounds, occluders, physicsShapes, doors, walls, roomObjects, accessGate,
+    group, bounds, occluders, physicsShapes, doors, walls, roomObjects, accessGate, pickups,
     getRoomId(position) {
       return Math.abs(position.x) <= 6 ? 'hall' : roomId(Math.sign(position.x), position.z);
     },
-    spawn: new THREE.Vector3(0, 0.54, 5.5),
+    spawn: new THREE.Vector3(0, 0.54, 0),
   };
 }

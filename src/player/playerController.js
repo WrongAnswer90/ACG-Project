@@ -19,11 +19,21 @@ export function createPlayerController(physics) {
   const lateralDirection = new THREE.Vector3();
   const lateralImpulse = new THREE.Vector3();
   let speedLimit = settings.maxSpeed;
+  let speedMultiplier = 1;
 
   return {
+    setSpeedMultiplier(multiplier) {
+      speedMultiplier = multiplier;
+    },
+    get speedMultiplier() {
+      return speedMultiplier;
+    },
+    get currentSprintMaxSpeed() {
+      return settings.sprintMaxSpeed * speedMultiplier;
+    },
     update(input, body, deltaTime) {
-      speedLimit = input.isPressed('ShiftLeft') || input.isPressed('ShiftRight')
-        ? settings.sprintMaxSpeed : settings.maxSpeed;
+      speedLimit = (input.isPressed('ShiftLeft') || input.isPressed('ShiftRight')
+        ? settings.sprintMaxSpeed : settings.maxSpeed) * speedMultiplier;
       const turn = Number(input.isPressed('KeyA')) - Number(input.isPressed('KeyD'));
       const throttle = Number(input.isPressed('KeyW')) - Number(input.isPressed('KeyS'));
 
@@ -55,9 +65,9 @@ export function createPlayerController(physics) {
       worldCenterOfMass.copy(body.worldCom());
       drivePoint.copy(localDrivePoint).applyQuaternion(bodyRotation).add(worldCenterOfMass);
       body.addForceAtPoint({
-        x: forward.x * throttle * settings.driveForce,
+        x: forward.x * throttle * settings.driveForce * speedMultiplier,
         y: 0,
-        z: forward.z * throttle * settings.driveForce,
+        z: forward.z * throttle * settings.driveForce * speedMultiplier,
       }, drivePoint, true);
     },
 

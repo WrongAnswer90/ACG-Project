@@ -54,7 +54,7 @@ export function createColliderDebug(physics) {
     edges.renderOrder = 1001;
     mesh.add(edges);
     group.add(mesh);
-    colliders.push({ collider, mesh, halfExtents: collider.shapeType() === RAPIER.ShapeType.Cuboid
+    colliders.push({ collider, handle: collider.handle, mesh, halfExtents: collider.shapeType() === RAPIER.ShapeType.Cuboid
       ? collider.halfExtents() : null });
   });
 
@@ -62,7 +62,13 @@ export function createColliderDebug(physics) {
     if (!group.visible) {
       return;
     }
-    for (const { collider, mesh, halfExtents } of colliders) {
+    for (const entry of colliders) {
+      const { collider, handle, mesh, halfExtents } = entry;
+      if (!physics.world.getCollider(handle) || !collider.isEnabled()) {
+        mesh.visible = false;
+        continue;
+      }
+      mesh.visible = true;
       mesh.position.copy(collider.translation());
       mesh.quaternion.copy(collider.rotation());
       if (halfExtents) {

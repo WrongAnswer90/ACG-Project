@@ -41,6 +41,47 @@ export async function createPhysicsWorld(room, player) {
     }
   }
 
+  const dynamicPickups = [];
+  for (const pickup of room.pickups ?? []) {
+    if (!pickup.halfExtents) continue;
+    const pos = pickup.object.position;
+    const body = world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(pos.x, pos.y, pos.z)
+        .setLinearDamping(2.5)
+        .setAngularDamping(3.5)
+        .setCcdEnabled(true),
+    );
+    let collider = world.createCollider(
+      RAPIER.ColliderDesc.cuboid(...pickup.halfExtents)
+        .setDensity(1.4)
+        .setFriction(0.6)
+        .setRestitution(0.2),
+      body,
+    );
+    const entry = { pickup, body, removed: false };
+    dynamicPickups.push(entry);
+    pickup.disableCollider = () => {
+      if (collider) {
+        world.removeCollider(collider, true);
+        collider = null;
+      }
+      if (!entry.removed) {
+        body.setEnabled(false);
+      }
+    };
+    pickup.removePhysics = () => {
+      if (collider) {
+        world.removeCollider(collider, true);
+        collider = null;
+      }
+      if (!entry.removed) {
+        entry.removed = true;
+        world.removeRigidBody(body);
+      }
+    };
+  }
+
   const playerBody = world.createRigidBody(
     RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(player.position.x, player.position.y, player.position.z)
@@ -144,6 +185,13 @@ export async function createPhysicsWorld(room, player) {
         });
         binding.scale.copy(scale);
       }
+    }
+    for (const item of dynamicPickups) {
+      if (item.removed || item.pickup.collected || !item.body.isEnabled()) continue;
+      const t = item.body.translation();
+      const r = item.body.rotation();
+      item.pickup.object.position.set(t.x, t.y, t.z);
+      item.pickup.object.quaternion.set(r.x, r.y, r.z, r.w);
     }
     world.propagateModifiedBodyPositionsToColliders();
   }

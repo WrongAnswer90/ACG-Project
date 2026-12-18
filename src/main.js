@@ -2,10 +2,12 @@ import './style.css';
 import * as THREE from 'three';
 import { createInput } from './input.js';
 import { createPlayer } from './models/createPlayer.js';
+import { preloadRobotTextures } from './models/createPbrMaterial.js';
 import { createScene } from './scene/createScene.js';
 import { createThirdPersonCamera } from './camera/thirdPersonCamera.js';
 import { createPlayerController } from './player/playerController.js';
 import { createDoorInteraction } from './systems/createDoorInteraction.js';
+import { createPickupInteraction } from './systems/createPickupInteraction.js';
 import { createRoom } from './scene/createRoom.js';
 import { createGameRoom } from './scene/createGameRoom.js';
 import { createPhysicsWorld } from './systems/createPhysicsWorld.js';
@@ -14,6 +16,8 @@ import { startTrackDebug } from './debug/startTrackDebug.js';
 import { createColliderDebug } from './debug/createColliderDebug.js';
 import { createDoorController } from './systems/createDoorController.js';
 import { createMotionBlur } from './systems/createMotionBlur.js';
+import { createImpactSparks } from './systems/createImpactSparks.js';
+import { createBatteryArcFx } from './systems/createBatteryArcFx.js';
 
 // 全局画面动态模糊参数（与履带专属动态模糊独立）
 const globalMotionBlurSettings = {
@@ -72,7 +76,23 @@ async function startGame(mode = 'game') {
   app.classList.remove('is-dead');
   app.innerHTML = `
     <canvas id="game" aria-label="方块主角的三维场景"></canvas>
+    <div id="scene-fade" class="scene-fade" aria-hidden="true"></div>
     <div class="impact-vignette" aria-hidden="true"></div>
+    <div id="impact-noise" class="impact-noise" aria-hidden="true"></div>
+    <div id="low-power-vignette" class="low-power-vignette" aria-hidden="true"></div>
+    <div id="power-surge-overlay" class="power-surge-overlay" aria-hidden="true"></div>
+    <div id="speed-boost-overlay" class="speed-boost-overlay" aria-hidden="true"></div>
+    <div id="power-hud" class="power-hud" aria-live="polite">
+      <div class="power-hud__header">
+        <span>SYS POWER</span>
+        <span id="power-hud-value" class="power-hud__value">100%</span>
+      </div>
+      <div class="power-hud__bar">
+        <div id="power-hud-fill" class="power-hud__fill"></div>
+      </div>
+      <canvas id="battery-arcs-canvas" class="battery-hud__arcs" aria-hidden="true"></canvas>
+    </div>
+    <div id="battery-overload-toast" class="battery-overload-toast" role="status">OVERLOAD // 核心过载禁止叠充</div>
     <div id="door-prompt" class="door-prompt" hidden aria-label="按住 E 开关门">
       <svg class="door-prompt__frame" viewBox="0 0 52 52" aria-hidden="true">
         <rect class="door-prompt__track" x="3" y="3" width="46" height="46" rx="10" pathLength="100" />
@@ -80,6 +100,66 @@ async function startGame(mode = 'game') {
       </svg>
       <span class="door-prompt__key">E</span>
     </div>
+    <div id="pickup-prompt" class="door-prompt" hidden aria-label="按住 Q 拾取电池">
+      <svg class="door-prompt__frame" viewBox="0 0 52 52" aria-hidden="true">
+        <rect class="door-prompt__track" x="3" y="3" width="46" height="46" rx="10" pathLength="100" />
+        <rect class="door-prompt__progress" x="3" y="3" width="46" height="46" rx="10" pathLength="100" />
+      </svg>
+      <span class="door-prompt__key">Q</span>
+    </div>
+    <div id="battery-hud" class="battery-hud" aria-label="电池槽位（0 / 4）">
+      <div class="battery-hud__header">
+        <span>CELL BAY</span>
+        <span id="battery-hud-count" class="battery-hud__count">0/4</span>
+      </div>
+      <div class="battery-slots">
+        ${Array.from({ length: 4 }, () => `
+          <div class="battery-slot__wrap">
+            <div class="battery-slot__led" aria-hidden="true"></div>
+            <div class="battery-slot">
+            <svg class="battery-slot__ghost" viewBox="0 0 50 86" aria-hidden="true">
+              <!-- 空槽位半透明浅色细线电池轮廓与正负极标识 -->
+              <rect x="9" y="13" width="9" height="4" fill="none" stroke="rgba(205, 228, 245, 0.34)" stroke-width="1" />
+              <rect x="32" y="10" width="9" height="7" fill="none" stroke="rgba(205, 228, 245, 0.34)" stroke-width="1" />
+              <text x="13.5" y="30" text-anchor="middle" fill="rgba(210, 230, 245, 0.45)" font-size="11" font-weight="700" font-family="monospace">-</text>
+              <text x="36.5" y="30" text-anchor="middle" fill="rgba(210, 230, 245, 0.45)" font-size="11" font-weight="700" font-family="monospace">+</text>
+              <polygon points="10,17 45,17 45,73 40,78 5,78 5,22" fill="none" stroke="rgba(195, 222, 240, 0.28)" stroke-width="1.1" />
+              <line x1="6" y1="43" x2="44" y2="43" stroke="rgba(195, 222, 240, 0.2)" stroke-width="1" />
+              <line x1="6" y1="57" x2="44" y2="57" stroke="rgba(195, 222, 240, 0.2)" stroke-width="1" />
+              <text x="25" y="53" text-anchor="middle" fill="rgba(195, 222, 240, 0.24)" font-size="8" font-weight="700" font-family="monospace">12V</text>
+            </svg>
+            <svg class="battery-slot__icon" viewBox="0 0 48 88" aria-hidden="true">
+              <!-- 左侧负极焊片与斜伸旧导线 -->
+              <rect x="8" y="8" width="9" height="5" fill="#9ea6ad" />
+              <polyline points="12,10 9,3 5,1" fill="none" stroke="#23262a" stroke-width="3" />
+              <line x1="5" y1="1" x2="3" y2="-1" stroke="#b89860" stroke-width="2" />
+              <!-- 右侧正极铜锈接线柱 -->
+              <rect x="31" y="3" width="8" height="10" fill="#8b5a3c" />
+              <rect x="31" y="3" width="8" height="3" fill="#a8704e" />
+              <!-- 顶部黑胶封板与金属卷边 -->
+              <rect x="3" y="12" width="42" height="5" fill="#8f979e" />
+              <rect x="6" y="13" width="36" height="3" fill="#1b1e21" />
+              <!-- 军绿灰铁皮壳体 -->
+              <rect x="3" y="17" width="42" height="64" fill="#686d5f" />
+              <rect x="3" y="17" width="7" height="64" fill="#7c8272" opacity="0.55" />
+              <rect x="37" y="17" width="8" height="64" fill="#494d42" opacity="0.65" />
+              <!-- 12V 字样与刮痕 -->
+              <text x="24" y="34" text-anchor="middle" fill="#cdd2c6" font-size="11" font-weight="700" font-family="monospace">12V</text>
+              <!-- 中部黑色布基电工胶带 -->
+              <rect x="2" y="42" width="44" height="20" fill="#1e2023" />
+              <rect x="3" y="44" width="20" height="16" fill="#2e3135" opacity="0.65" />
+              <!-- 底部金属卷边与锈迹 -->
+              <rect x="3" y="79" width="42" height="5" fill="#889098" />
+              <rect x="8" y="68" width="9" height="7" fill="#7a462b" opacity="0.55" />
+              <rect x="31" y="21" width="6" height="5" fill="#7a462b" opacity="0.45" />
+            </svg>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+      <canvas id="battery-arcs-canvas" class="battery-hud__arcs" aria-hidden="true"></canvas>
+    </div>
+    <div id="battery-overload-toast" class="battery-overload-toast" role="status">OVERLOAD // 核心过载禁止叠充</div>
     <div class="hud" hidden>
       <h1>主角原型</h1>
       <p id="fps-status">当前帧率：采样中…</p>
@@ -114,6 +194,14 @@ async function startGame(mode = 'game') {
         速度响应 <input id="motion-blur-speed" type="range" min="0" max="2" step="0.05" value="1.00">
         <output id="motion-blur-speed-value">1.00</output>
       </label>
+      <div class="collision-control power-debug-control">
+        <label for="power-slider">
+          电量值 <input id="power-slider" type="range" min="0" max="100" step="0.5" value="100">
+          <output id="power-slider-value">100%</output>
+        </label>
+        <button id="power-minus-1" type="button">-1</button>
+        <button id="power-plus-1" type="button">+1</button>
+      </div>
       <details class="joint-controls" open>
         <summary>关节控制（Esc 释放鼠标后拖动滑块）</summary>
         <div id="joint-sliders"></div>
@@ -129,6 +217,10 @@ async function startGame(mode = 'game') {
       </div>
     </section>
   `;
+
+  const sceneFade = document.querySelector('#scene-fade');
+  await preloadRobotTextures();
+  if (session !== gameSession) return;
 
   // 初始化场景和主角。
   const scene = createScene({ outdoorLighting: mode === 'test' });
@@ -178,7 +270,95 @@ async function startGame(mode = 'game') {
   const cameraController = createThirdPersonCamera(player, room, doorController);
   const camera = cameraController.camera;
   const playerController = createPlayerController(physics);
+  const POWER_MAX = 100;
+  const POWER_DRAIN_IDLE = 0.2;
+  const POWER_DRAIN_MOVE = 0.4;
+  const POWER_DRAIN_BOOST = 0.8;
+  const BATTERY_POWER_SURGE = 25;
+  const POWER_SURGE_RATE = 38;
+  const BOOST_DURATION = 5;
+  const DOUBLE_Q_INTERVAL_MS = 320;
+  let power = POWER_MAX;
+  let powerSurgeRemaining = 0;
+  let powerSurgeFx = 0;
+  let boostRemaining = 0;
+  let overloadWarnTimer = 0;
+  let lastQTapTime = -Infinity;
+  const powerHud = document.querySelector('#power-hud');
+  const powerHudValue = document.querySelector('#power-hud-value');
+  const powerHudFill = document.querySelector('#power-hud-fill');
+  const lowPowerVignette = document.querySelector('#low-power-vignette');
+  const powerSurgeOverlay = document.querySelector('#power-surge-overlay');
+  const speedBoostOverlay = document.querySelector('#speed-boost-overlay');
+  const batteryOverloadToast = document.querySelector('#battery-overload-toast');
+  const batteryArcFx = createBatteryArcFx(document.querySelector('#battery-arcs-canvas'));
+  const powerSlider = document.querySelector('#power-slider');
+  const powerSliderValue = document.querySelector('#power-slider-value');
+  const powerMinus1 = document.querySelector('#power-minus-1');
+  const powerPlus1 = document.querySelector('#power-plus-1');
+
+  function updatePowerEffects(time = performance.now()) {
+    const powerPercent = Math.ceil(power);
+    powerHudValue.textContent = `${powerPercent}%`;
+    powerHudFill.style.transform = `scaleX(${(power / POWER_MAX).toFixed(5)})`;
+    powerHud.classList.toggle('is-low-power', power < 20);
+    powerHud.classList.toggle('is-surging', powerSurgeRemaining > 0.01 || powerSurgeFx > 0.05);
+    if (document.activeElement !== powerSlider) {
+      powerSlider.value = power.toFixed(1);
+    }
+    powerSliderValue.textContent = `${Math.round(power)}%`;
+
+    let redStrength = 0;
+    if (power < 20) {
+      redStrength = power <= 10 ? 1 : THREE.MathUtils.clamp((20 - power) / 10, 0, 1);
+    }
+    const pulse = 0.55 + 0.45 * Math.sin(time * 0.004);
+    lowPowerVignette.style.setProperty('--low-power-vignette-opacity', (redStrength * pulse).toFixed(4));
+
+    const grayFactor = power <= 5 ? THREE.MathUtils.clamp((5 - power) / 2, 0, 1) : 0;
+    const blurFactor = power <= 5 ? THREE.MathUtils.clamp((5 - power) / 5, 0, 1) : 0;
+    app.style.setProperty('--power-grayscale', grayFactor.toFixed(4));
+    app.style.setProperty('--power-blur', `${(blurFactor * 6).toFixed(2)}px`);
+  }
+
+  function onPowerSliderInput() {
+    if (dead) return;
+    power = THREE.MathUtils.clamp(Number(powerSlider.value), 0, POWER_MAX);
+    updatePowerEffects();
+  }
+  function onPowerMinus1() {
+    if (dead) return;
+    power = THREE.MathUtils.clamp(power - 1, 0, POWER_MAX);
+    updatePowerEffects();
+  }
+  function onPowerPlus1() {
+    if (dead) return;
+    power = THREE.MathUtils.clamp(power + 1, 0, POWER_MAX);
+    updatePowerEffects();
+  }
+  powerSlider.addEventListener('input', onPowerSliderInput);
+  powerMinus1.addEventListener('click', onPowerMinus1);
+  powerPlus1.addEventListener('click', onPowerPlus1);
+
+  let batteryCount = 0;
+  const MAX_BATTERY_SLOTS = 4;
+  const batteryHud = document.querySelector('#battery-hud');
+  const batteryHudCount = document.querySelector('#battery-hud-count');
+  const batterySlotWraps = Array.from(batteryHud.querySelectorAll('.battery-slot__wrap'));
+  const batterySlots = Array.from(batteryHud.querySelectorAll('.battery-slot'));
   const doorInteraction = createDoorInteraction(player, physics, doorController);
+  const pickupInteraction = createPickupInteraction(player, physics, {
+    onCollect() {
+      if (batteryCount < MAX_BATTERY_SLOTS) {
+        batterySlotWraps[batteryCount]?.classList.add('is-filled');
+        batterySlots[batteryCount]?.classList.add('is-filled');
+      }
+      batteryCount += 1;
+      const shown = Math.min(batteryCount, MAX_BATTERY_SLOTS);
+      batteryHudCount.textContent = `${shown}/${MAX_BATTERY_SLOTS}`;
+      batteryHud.setAttribute('aria-label', `电池槽位（${shown} / ${MAX_BATTERY_SLOTS}）`);
+    },
+  });
   const initialPosition = physics.playerBody.translation();
   const initialRotation = physics.playerBody.rotation();
   const previousPhysicsPosition = new THREE.Vector3(
@@ -232,42 +412,136 @@ async function startGame(mode = 'game') {
   motionBlurSpeedInput.addEventListener('input', updateMotionBlurSettings);
   updateMotionBlurSettings();
   const impactVignette = document.querySelector('.impact-vignette');
+  const impactNoise = document.querySelector('#impact-noise');
+  const IMPACT_NOISE_MAX_OPACITY = 0.42;
+  const IMPACT_BLUR_MAX_PX = 9;
+  {
+    const noiseCanvas = document.createElement('canvas');
+    noiseCanvas.width = 160;
+    noiseCanvas.height = 160;
+    const nCtx = noiseCanvas.getContext('2d');
+    const imgData = nCtx.createImageData(160, 160);
+    for (let i = 0; i < imgData.data.length; i += 4) {
+      const rnd = Math.random();
+      const bright = rnd > 0.86 ? Math.round(170 + Math.random() * 85) : 0;
+      imgData.data[i] = bright;
+      imgData.data[i + 1] = bright;
+      imgData.data[i + 2] = bright;
+      imgData.data[i + 3] = bright > 0 ? Math.round(180 + Math.random() * 75) : 0;
+    }
+    nCtx.putImageData(imgData, 0, 0);
+    impactNoise.style.backgroundImage = `url(${noiseCanvas.toDataURL()})`;
+  }
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
 
   const input = createInput(renderer.domElement);
   const doorPrompt = document.querySelector('#door-prompt');
+  const pickupPrompt = document.querySelector('#pickup-prompt');
   const promptPosition = new THREE.Vector3();
   const pressTarget = new THREE.Vector3();
   const lookTarget = new THREE.Vector3();
   let pressingButton = false;
   let pressProgress = 0;
   let heldDoor = null;
+  let heldPickup = null;
   let holdStartedAt = 0;
   let holdTriggered = false;
+  let pickupHoldStartedAt = 0;
+  let pickupHoldTriggered = false;
   const DOOR_HOLD_DURATION = 700;
   const DOOR_BUTTON_DISTANCE = 2;
+  const PICKUP_SEARCH_DISTANCE = 3.2;
+  const PICKUP_REACH_DISTANCE = 2.2;
   // 人物中心到门所在墙面小于此距离时，E 显示为灰色。
   const MIN_WALL_DISTANCE = 0.92;
   const DOOR_WALL_HALF_THICKNESS = 0.175;
   const promptForward = new THREE.Vector3();
+  const pickupPromptPos = new THREE.Vector3();
+  function findNearbyPickup(playerPosition) {
+    const pickups = room.pickups ?? [];
+    let best = null;
+    let bestDist = PICKUP_SEARCH_DISTANCE;
+    for (const item of pickups) {
+      if (item.collected) continue;
+      item.object.getWorldPosition(pickupPromptPos);
+      const dist = Math.hypot(pickupPromptPos.x - playerPosition.x, pickupPromptPos.z - playerPosition.z);
+      if (dist < bestDist) {
+        best = item;
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
   function updateDoorPrompt(time = performance.now()) {
     pressingButton = false;
-    const holding = input.isPressed('KeyE') && !dead
-      && !(document.activeElement instanceof HTMLInputElement);
-    if (!holding) {
+    const activeInput = document.activeElement instanceof HTMLInputElement;
+    const holdingE = input.isPressed('KeyE') && !dead && !activeInput;
+    const holdingQ = input.isPressed('KeyQ') && !dead && !activeInput;
+    if (!holdingE) {
       holdStartedAt = time;
       holdTriggered = false;
     }
+    if (!holdingQ) {
+      pickupHoldStartedAt = time;
+      pickupHoldTriggered = false;
+    }
     const door = dead ? null : doorController.getNearbyDoor();
+    const playerPosition = physics.playerBody.translation();
+    const pickup = dead ? null : findNearbyPickup(playerPosition);
     doorPrompt.hidden = true;
-    if (doorInteraction.active) return;
+    pickupPrompt.hidden = true;
+    if (doorInteraction.active || pickupInteraction.active) return;
+
+    if (pickup) {
+      pickup.object.getWorldPosition(promptPosition);
+      const distance = Math.hypot(
+        promptPosition.x - playerPosition.x,
+        promptPosition.z - playerPosition.z,
+      );
+      const inReach = distance <= PICKUP_REACH_DISTANCE;
+      promptForward.set(0, 0, -1).applyQuaternion(physics.playerBody.rotation());
+      const inFront = promptForward.x * (promptPosition.x - playerPosition.x)
+        + promptForward.z * (promptPosition.z - playerPosition.z) >= 0;
+      const canCharge = inReach && inFront;
+      promptPosition.project(camera);
+      if (promptPosition.z >= -1 && promptPosition.z <= 1) {
+        if (heldPickup !== pickup) {
+          heldPickup = pickup;
+          pickupHoldStartedAt = time;
+        }
+        if (!canCharge) pickupHoldStartedAt = time;
+        if (canCharge && holdingQ && !pickupHoldTriggered && time - pickupHoldStartedAt >= DOOR_HOLD_DURATION) {
+          pickupInteraction.start(pickup);
+          pickupHoldTriggered = true;
+          return;
+        }
+        const progress = canCharge && holdingQ && !pickupHoldTriggered
+          ? THREE.MathUtils.clamp((time - pickupHoldStartedAt) / DOOR_HOLD_DURATION, 0, 1)
+          : 0;
+        pickupPrompt.hidden = false;
+        const screenX = (promptPosition.x + 1) * app.clientWidth / 2;
+        const screenY = (1 - promptPosition.y) * app.clientHeight / 2;
+        const proximityScale = THREE.MathUtils.clamp(1.65 - distance * 0.22, 0.9, 1.55);
+        pickupPrompt.style.left = `${screenX - 58}px`;
+        pickupPrompt.style.top = `${screenY}px`;
+        pickupPrompt.style.setProperty('--prompt-scale', proximityScale.toFixed(3));
+        const progressPercent = (progress * 100).toFixed(1);
+        pickupPrompt.style.setProperty('--hold-progress', progressPercent);
+        pickupPrompt.classList.toggle('door-prompt--holding', Number(progressPercent) > 0);
+        pickupPrompt.classList.toggle('door-prompt--out-of-reach', !canCharge);
+      } else {
+        heldPickup = null;
+      }
+    } else {
+      heldPickup = null;
+    }
+
     if (!door) {
       heldDoor = null;
       return;
     }
-    const playerPosition = physics.playerBody.translation();
     const buttonFace = playerPosition.x >= door.pivot.position.x ? 1 : -1;
     const button = door.buttons.find(({ face }) => face === buttonFace);
     button.object.getWorldPosition(promptPosition);
@@ -292,12 +566,12 @@ async function startGame(mode = 'game') {
       holdStartedAt = time;
     }
     if (!canCharge) holdStartedAt = time;
-    if (canCharge && holding && !holdTriggered && time - holdStartedAt >= DOOR_HOLD_DURATION) {
+    if (canCharge && holdingE && !holdTriggered && time - holdStartedAt >= DOOR_HOLD_DURATION) {
       doorInteraction.start(door, button, buttonFace);
       holdTriggered = true;
       return;
     }
-    const progress = canCharge && holding && !holdTriggered
+    const progress = canCharge && holdingE && !holdTriggered
       ? THREE.MathUtils.clamp((time - holdStartedAt) / DOOR_HOLD_DURATION, 0, 1)
       : 0;
     doorPrompt.hidden = false;
@@ -312,11 +586,8 @@ async function startGame(mode = 'game') {
     doorPrompt.classList.toggle('door-prompt--holding', Number(progressPercent) > 0);
     doorPrompt.classList.toggle('door-prompt--out-of-reach', !canCharge);
   }
-  function onDoorPromptKeyDown(event) {
-    if (event.code !== 'KeyE' || event.repeat || dead || doorPrompt.hidden ||
-        !doorPrompt.classList.contains('door-prompt--out-of-reach') ||
-        document.activeElement instanceof HTMLInputElement) return;
-    for (const element of doorPrompt.children) {
+  function shakePrompt(promptElement) {
+    for (const element of promptElement.children) {
       for (const animation of element.getAnimations()) animation.cancel();
       element.animate([
         { transform: 'translateX(0)' },
@@ -326,6 +597,52 @@ async function startGame(mode = 'game') {
         { transform: 'translateX(3px)' },
         { transform: 'translateX(0)' },
       ], { duration: 260 });
+    }
+  }
+  let dischargeFxTimer = 0;
+  function useRightmostBattery() {
+    if (dead || batteryCount <= 0) return;
+    if (boostRemaining > 0) {
+      overloadWarnTimer = 1.25;
+      batteryHud.classList.remove('is-overload-warn');
+      void batteryHud.offsetWidth;
+      batteryHud.classList.add('is-overload-warn');
+      batteryOverloadToast.classList.add('is-visible');
+      return;
+    }
+    batteryCount -= 1;
+    const slotIndex = Math.min(batteryCount, MAX_BATTERY_SLOTS - 1);
+    batterySlotWraps[slotIndex]?.classList.remove('is-filled');
+    batterySlots[slotIndex]?.classList.remove('is-filled');
+    batteryHudCount.textContent = `${batteryCount}/${MAX_BATTERY_SLOTS}`;
+    batteryHud.setAttribute('aria-label', `电池槽位（${batteryCount} / ${MAX_BATTERY_SLOTS}）`);
+
+    powerSurgeRemaining += BATTERY_POWER_SURGE;
+    powerSurgeFx = 1;
+    boostRemaining = BOOST_DURATION;
+    dischargeFxTimer = 0.65;
+    batteryArcFx.trigger(0.65);
+    batteryHud.classList.add('is-discharging');
+    playerController.setSpeedMultiplier(1.5);
+    impactThreshold = playerController.currentSprintMaxSpeed * 1.5;
+  }
+
+  function onDoorPromptKeyDown(event) {
+    if (event.repeat || dead || document.activeElement instanceof HTMLInputElement) return;
+    if (event.code === 'KeyE' && !doorPrompt.hidden && doorPrompt.classList.contains('door-prompt--out-of-reach')) {
+      shakePrompt(doorPrompt);
+    }
+    if (event.code === 'KeyQ') {
+      const now = performance.now();
+      if (now - lastQTapTime <= DOUBLE_Q_INTERVAL_MS && batteryCount > 0) {
+        lastQTapTime = -Infinity;
+        useRightmostBattery();
+        return;
+      }
+      lastQTapTime = now;
+      if (!pickupPrompt.hidden && pickupPrompt.classList.contains('door-prompt--out-of-reach')) {
+        shakePrompt(pickupPrompt);
+      }
     }
   }
   window.addEventListener('keydown', onDoorPromptKeyDown);
@@ -390,11 +707,15 @@ async function startGame(mode = 'game') {
   const movementKeys = ['KeyW', 'KeyA', 'KeyS', 'KeyD'];
   const rawAngularVelocity = new THREE.Vector3();
   // 单个物理步的线速度突变阈值，以及事件最短间隔。
-  const IMPACT_LINEAR_THRESHOLD = 8;
+  let impactThreshold = playerController.currentSprintMaxSpeed * 1.5;
   const IMPACT_COOLDOWN = 0.3;
   const impactPreviousVelocity = new THREE.Vector3().copy(physics.playerBody.linvel());
+  const impactDirection = new THREE.Vector3();
+  const impactOrigin = new THREE.Vector3();
+  const impactSparks = createImpactSparks(scene);
   let impactCooldown = 0;
   let impactGrayscale = 0;
+  let impactBlur = 0;
 
   // 所有死亡条件统一进入这里，后续机关或危险区域也可调用。
   function endGame(reason) {
@@ -403,10 +724,15 @@ async function startGame(mode = 'game') {
     }
     dead = true;
     doorInteraction.stop();
+    pickupInteraction.stop();
     doorPrompt.hidden = true;
+    pickupPrompt.hidden = true;
     deathScreen.dataset.reason = reason;
     input.dispose();
     hud.hidden = true;
+    batteryHud.hidden = true;
+    powerHud.hidden = true;
+    lowPowerVignette.hidden = true;
     handRadiusCylinder.visible = false;
     colliderDebug.group.visible = false;
     deathScreen.hidden = false;
@@ -471,22 +797,47 @@ async function startGame(mode = 'game') {
       previousPhysicsPosition.copy(currentPhysicsPosition);
       previousPhysicsRotation.copy(currentPhysicsRotation);
       previousPhysicsHeading = currentPhysicsHeading;
-      playerController.update(input, physics.playerBody, physics.fixedTimeStep);
+      if (pickupInteraction.active && pickupInteraction.canCancel && movementKeys.some(key => input.isPressed(key))) {
+        pickupInteraction.stop();
+      }
+      if (!pickupInteraction.active) {
+        playerController.update(input, physics.playerBody, physics.fixedTimeStep);
+      }
       if (doorInteraction.active && movementKeys.some(key => input.isPressed(key))) doorInteraction.stop();
       doorInteraction.update(physics.fixedTimeStep);
+      pickupInteraction.update(physics.fixedTimeStep);
       physics.syncPlayerColliders();
       doorController.update(physics.fixedTimeStep);
       physics.world.step();
       const bodyAngularVelocity = physics.playerBody.angvel();
       const bodyLinearVelocity = physics.playerBody.linvel();
-      const linearChange = impactPreviousVelocity.distanceTo(bodyLinearVelocity);
+      impactDirection.copy(bodyLinearVelocity).sub(impactPreviousVelocity);
+      const linearChange = impactDirection.length();
       impactPreviousVelocity.copy(bodyLinearVelocity);
       impactCooldown = Math.max(0, impactCooldown - physics.fixedTimeStep);
-      if (impactCooldown === 0 && linearChange >= IMPACT_LINEAR_THRESHOLD) {
-        const strength = THREE.MathUtils.clamp(linearChange / (IMPACT_LINEAR_THRESHOLD * 2), 0, 1);
+      if (impactCooldown === 0 && linearChange >= impactThreshold) {
+        const strength = THREE.MathUtils.clamp(linearChange / (impactThreshold * 2), 0, 1);
         impactCooldown = IMPACT_COOLDOWN;
         impactGrayscale = Math.max(impactGrayscale, strength * 0.3);
+        impactBlur = Math.max(impactBlur, strength * IMPACT_BLUR_MAX_PX);
         cameraController.triggerImpact(strength);
+        const pos = physics.playerBody.translation();
+        const dir = impactDirection.clone().setY(0);
+        if (dir.lengthSq() > 1e-4) dir.normalize();
+        const forwardVec = new THREE.Vector3(0, 0, -1).applyQuaternion(player.quaternion);
+        const rightVec = new THREE.Vector3(1, 0, 0).applyQuaternion(player.quaternion);
+        const forwardImpact = dir.dot(forwardVec);
+        player.userData.triggerBodyImpact(Math.max(0.45, strength), forwardImpact >= 0 ? -1 : 1);
+        const sparkStrength = Math.max(0.55, strength);
+        for (const side of [-1, 1]) {
+          impactOrigin.set(
+            pos.x + rightVec.x * side * 0.49 - dir.x * 0.18,
+            Math.max(0.08, pos.y - 0.34),
+            pos.z + rightVec.z * side * 0.49 - dir.z * 0.18,
+          );
+          const sideDir = rightVec.clone().multiplyScalar(side);
+          impactSparks.emit(impactOrigin, sideDir, sparkStrength);
+        }
         window.dispatchEvent(new CustomEvent('robot-velocity-impact', {
           detail: { linearChange, strength },
         }));
@@ -522,14 +873,61 @@ async function startGame(mode = 'game') {
       currentPhysicsHeading += headingChange;
       lastWrappedPlayerHeading = wrappedPlayerHeading;
       physicsAccumulator -= physics.fixedTimeStep;
+    }
 
-      const deathReason = deathDetector.update(physics.fixedTimeStep);
-      if (deathReason) {
+    if (!dead) {
+      const lvPower = physics.playerBody.linvel();
+      const avPower = physics.playerBody.angvel();
+      const shiftHeld = input.isPressed('ShiftLeft') || input.isPressed('ShiftRight');
+      const forwardBackHeld = input.isPressed('KeyW') || input.isPressed('KeyS');
+      const turnHeld = input.isPressed('KeyA') || input.isPressed('KeyD');
+      const manualActive = !pickupInteraction.active && !doorInteraction.active;
+      const isBoosting = manualActive && shiftHeld && forwardBackHeld;
+      const isMoving = (manualActive && (forwardBackHeld || turnHeld))
+        || Math.hypot(lvPower.x, lvPower.z) > 0.08
+        || Math.abs(avPower.y) > 0.08;
+      const drainRate = isBoosting
+        ? POWER_DRAIN_BOOST
+        : (isMoving ? POWER_DRAIN_MOVE : POWER_DRAIN_IDLE);
+      if (powerSurgeRemaining > 0) {
+        const gain = Math.min(powerSurgeRemaining, POWER_SURGE_RATE * deltaTime);
+        power = Math.min(POWER_MAX, power + gain);
+        powerSurgeRemaining -= gain;
+      } else {
+        power = Math.max(0, power - drainRate * deltaTime);
+      }
+      if (boostRemaining > 0) {
+        boostRemaining = Math.max(0, boostRemaining - deltaTime);
+        if (boostRemaining === 0) {
+          playerController.setSpeedMultiplier(1);
+          impactThreshold = playerController.currentSprintMaxSpeed * 1.5;
+        }
+      }
+      if (dischargeFxTimer > 0) {
+        dischargeFxTimer = Math.max(0, dischargeFxTimer - deltaTime);
+        if (dischargeFxTimer === 0) batteryHud.classList.remove('is-discharging');
+      }
+      if (overloadWarnTimer > 0) {
+        overloadWarnTimer = Math.max(0, overloadWarnTimer - deltaTime);
+        if (overloadWarnTimer === 0) {
+          batteryHud.classList.remove('is-overload-warn');
+          batteryOverloadToast.classList.remove('is-visible');
+        }
+      }
+      powerSurgeFx *= Math.exp(-3.2 * deltaTime);
+      if (powerSurgeFx < 0.005) powerSurgeFx = 0;
+      powerSurgeOverlay.style.setProperty('--power-surge-opacity', powerSurgeFx.toFixed(4));
+      const boostOpacity = boostRemaining > 0 ? (0.45 + 0.15 * Math.sin(time * 0.01)) : 0;
+      speedBoostOverlay.style.setProperty('--speed-boost-opacity', boostOpacity.toFixed(4));
+      cameraController.updateBoostFov(boostRemaining > 0, deltaTime);
+      updatePowerEffects(time);
+
+      if (power <= 0) {
         previousPhysicsPosition.copy(currentPhysicsPosition);
         previousPhysicsRotation.copy(currentPhysicsRotation);
         previousPhysicsHeading = currentPhysicsHeading;
         physicsAccumulator = 0;
-        endGame(deathReason);
+        endGame('power-depleted');
       }
     }
 
@@ -551,7 +949,10 @@ async function startGame(mode = 'game') {
       interpolation,
     );
 
+    player.userData.setBodyLower(pickupInteraction.lowering, deltaTime);
     player.userData.updateMotion(deltaTime);
+    impactSparks.update(deltaTime);
+    batteryArcFx.update(deltaTime);
     physics.syncPlayerColliders();
     doorController.syncVisuals();
 
@@ -559,20 +960,36 @@ async function startGame(mode = 'game') {
     cameraController.updateZoom(input.mouse.wheelDelta);
     cameraController.updateMotion(physics.playerBody.linvel(), physics.playerBody.angvel(), deltaTime);
     cameraController.updatePosition(deltaTime);
-    impactGrayscale *= Math.exp(-4 * deltaTime);
+    impactGrayscale *= Math.exp(-3.2 * deltaTime);
+    impactBlur *= Math.exp(-2.2 * deltaTime);
+    if (impactBlur < 0.02) impactBlur = 0;
     renderer.domElement.style.setProperty('--impact-grayscale', impactGrayscale.toFixed(4));
-    impactVignette.style.opacity = (impactGrayscale / 0.3 * 0.55).toFixed(4);
+    renderer.domElement.style.setProperty('--impact-blur', `${impactBlur.toFixed(2)}px`);
+    const impactRatio = impactGrayscale / 0.3;
+    impactVignette.style.opacity = (impactRatio * 0.55).toFixed(4);
+    impactNoise.style.setProperty('--impact-noise-opacity', (impactRatio * IMPACT_NOISE_MAX_OPACITY).toFixed(4));
+    if (impactRatio > 0.01) {
+      impactNoise.style.backgroundPosition = `${Math.round(Math.random() * 160)}px ${Math.round(Math.random() * 160)}px`;
+    }
     camera.updateMatrixWorld(true);
     updateDoorPrompt(time);
-    pressingButton = doorInteraction.pressing;
-    pressProgress = pressingButton ? 1 : 0;
-    if (pressingButton) doorInteraction.target.getWorldPosition(pressTarget);
-    const lookingAtButton = doorInteraction.looking;
-    if (lookingAtButton) doorInteraction.target.getWorldPosition(lookTarget);
-    player.userData.updateButtonPress(pressingButton ? pressTarget : null, pressProgress, deltaTime,
-      physics.limitArmExtension, doorInteraction.hand, lookingAtButton ? lookTarget : null);
-    const mouseDeltaSpeed = Math.hypot(input.mouse.deltaX, input.mouse.deltaY) / 28;
-    doorInteraction.finishIfReached();
+    let mouseDeltaSpeed = Math.hypot(input.mouse.deltaX, input.mouse.deltaY) / 28;
+    if (pickupInteraction.active) {
+      pressingButton = false;
+      pressProgress = 0;
+      player.userData.updateButtonPress(null, 0, deltaTime,
+        physics.limitArmExtension, 'right', null);
+      pickupInteraction.finishIfDone();
+    } else {
+      pressingButton = doorInteraction.pressing;
+      pressProgress = pressingButton ? 1 : 0;
+      if (pressingButton) doorInteraction.target.getWorldPosition(pressTarget);
+      const lookingAtButton = doorInteraction.looking;
+      if (lookingAtButton) doorInteraction.target.getWorldPosition(lookTarget);
+      player.userData.updateButtonPress(pressingButton ? pressTarget : null, pressProgress, deltaTime,
+        physics.limitArmExtension, doorInteraction.hand, lookingAtButton ? lookTarget : null);
+      doorInteraction.finishIfReached();
+    }
     input.resetMouseMovement();
 
     const pointerText = input.pointerLockError || (
@@ -618,6 +1035,14 @@ async function startGame(mode = 'game') {
   }
 
   renderer.setAnimationLoop(frame);
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      if (session === gameSession) {
+        cameraController.startIntro();
+        sceneFade.classList.add('is-faded');
+      }
+    });
+  });
 
   // 重试、返回菜单和热更新共用同一套资源清理。
   disposeGame = () => {
@@ -630,6 +1055,9 @@ async function startGame(mode = 'game') {
     motionBlurEnabledInput.removeEventListener('change', updateMotionBlurSettings);
     motionBlurIntensityInput.removeEventListener('input', updateMotionBlurSettings);
     motionBlurSpeedInput.removeEventListener('input', updateMotionBlurSettings);
+    powerSlider.removeEventListener('input', onPowerSliderInput);
+    powerMinus1.removeEventListener('click', onPowerMinus1);
+    powerPlus1.removeEventListener('click', onPowerPlus1);
     showColliders.removeEventListener('change', updateColliderVisibility);
     window.removeEventListener('keydown', onDebugKeyDown);
     window.removeEventListener('keydown', onDoorPromptKeyDown);
@@ -637,6 +1065,7 @@ async function startGame(mode = 'game') {
     returnMenuButton.removeEventListener('click', showMainMenu);
     retryButton.removeEventListener('click', retryGame);
     motionBlur.dispose();
+    impactSparks.dispose();
     disposeScene(scene);
     renderer.dispose();
   };
@@ -645,6 +1074,7 @@ async function startGame(mode = 'game') {
 if (TRACK_DEBUG) {
   disposeGame = startTrackDebug(app, disposeScene);
 } else {
+  preloadRobotTextures();
   showMainMenu();
 }
 

@@ -8,8 +8,8 @@ export function createHydraulicArm({ name, length, travel, radius, side = 1, mat
   slider.name = name;
   group.add(slider);
 
-  const upperLength = length * 0.9;
-  const innerLength = length + travel - upperLength + 0.01;
+  const upperLength = length * 0.65;
+  const innerLength = length * 0.78;
   const armWidth = radius * 1;
   const armDepth = radius * 2;
   const innerScale = 0.8;

@@ -11,12 +11,15 @@ const BODY_SCALE = 0.72;
 const BODY_HEIGHT_OFFSET = 0.12;
 const bodyMotionSettings = {
   restLeanAngle: THREE.MathUtils.degToRad(-6), // 自然状态下的轻微前倾角度（-Z 为前）
-  accelerationLean: 1.2, // 启停时的前后俯仰强度
-  maxLeanAngle: 0.12, // 惯性俯仰上限，弧度
+  driveShiftZ: 0.045, // 行驶时车身前后平移幅度，米（前进后移 +Z，后退前移 -Z）
+  shiftSpeed: 7.5, // 车身前后平移过渡速度
+  reverseHeadYaw: THREE.MathUtils.degToRad(70), // 后退时头部向左转角度（约 70°）
+  turnHeadYawMax: THREE.MathUtils.degToRad(14), // 转弯时头部微微偏转上限
+  turnHeadYawScale: 0.14, // 转向角速度到头部偏转的系数
+  driveHeadSpeed: 5.5, // 行驶扭头与停下摆正的旋转速度
   verticalVibration: 0.004, // 上下震动幅度，米
   pitchVibration: 0.0035, // 前后震动幅度，弧度
   rollVibration: 0.004, // 左右震动幅度，弧度
-  recoveryFrequency: 10, // 回正速度，越大越快
 };
 
 // 方块原型的局部 -Z 面表示车头方向。
@@ -90,6 +93,7 @@ export function createPlayer() {
   player.userData.colliders = [...bodyAssembly.colliders, ...articulation.colliders];
   player.userData.updateButtonPress = articulation.updateButtonPress;
   player.userData.isButtonPressActive = () => articulation.buttonPressActive;
+  player.userData.setGrip = articulation.setGrip;
 
   const leftTrack = createTrack();
   const rightTrack = createTrack();
@@ -142,20 +146,58 @@ export function createPlayer() {
   let motionTime = 0;
   let movementStrength = 0;
   let vibrationStrength = 0;
-  let bodyPitch = 0;
-  let pitchVelocity = 0;
+  let targetShiftZ = 0;
+  let bodyShiftZ = 0;
+  let targetDriveHeadYaw = 0;
+  let driveHeadYaw = 0;
+  let bodyLowerOffset = 0;
+  let bodyLowerFactor = 0;
+  let impactRecoil = 0;
+  let impactRecoilVel = 0;
+  player.userData.triggerBodyImpact = (strength = 1, dirSign = 1) => {
+    const s = THREE.MathUtils.clamp(strength, 0, 1) * dirSign;
+    impactRecoilVel += -s * 1.4;
+  };
+  player.userData.setBodyLower = (active, deltaTime) => {
+    const targetOffset = active ? -0.3 : 0;
+    const targetFactor = active ? 1 : 0;
+    bodyLowerOffset = THREE.MathUtils.damp(bodyLowerOffset, targetOffset, 6.5, deltaTime);
+    bodyLowerFactor = THREE.MathUtils.damp(bodyLowerFactor, targetFactor, 6.5, deltaTime);
+  };
+  player.userData.isBodyLowered = () => bodyLowerOffset <= -0.288;
+  player.userData.isBodyAtRestHeight = () => Math.abs(bodyLowerOffset) < 0.008;
   player.userData.updateTracks = (linearVelocity, angularVelocity, bodyRotation, deltaTime) => {
     rotation.copy(bodyRotation);
     forward.set(0, 0, -1).applyQuaternion(rotation);
     up.set(0, 1, 0).applyQuaternion(rotation);
     const forwardSpeed = forward.dot(linearVelocity);
     const turnSpeed = up.dot(angularVelocity);
-    // 水平速度变化沿车头方向投影，加速后仰、减速前倾。
+    // 水平速度变化沿车头方向投影，触发盖板等车身部件惯性响应。
     const speedChange = (linearVelocity.x - previousVelocity.x) * forward.x
       + (linearVelocity.z - previousVelocity.z) * forward.z;
-    pitchVelocity -= THREE.MathUtils.clamp(speedChange, -4, 4) * bodyMotionSettings.accelerationLean;
     bodyAssembly.applyMotionImpulse(speedChange);
     previousVelocity.copy(linearVelocity);
+
+    // 前进时身体略微后移 (+Z)，后退时身体略微前移 (-Z)
+    if (forwardSpeed > 0.15) {
+      targetShiftZ = bodyMotionSettings.driveShiftZ * THREE.MathUtils.clamp(forwardSpeed / 2.5, 0.35, 1);
+    } else if (forwardSpeed < -0.15) {
+      targetShiftZ = -bodyMotionSettings.driveShiftZ * THREE.MathUtils.clamp(-forwardSpeed / 2.5, 0.35, 1);
+    } else {
+      targetShiftZ = 0;
+    }
+
+    // 左/右转弯时头部微微左/右偏转；停下时平滑摆正
+    if (Math.abs(turnSpeed) > 0.08) {
+      targetDriveHeadYaw = THREE.MathUtils.clamp(
+        turnSpeed * bodyMotionSettings.turnHeadYawScale,
+        -bodyMotionSettings.turnHeadYawMax,
+        bodyMotionSettings.turnHeadYawMax,
+      );
+    } else {
+      targetDriveHeadYaw = 0;
+    }
+
     movementStrength = THREE.MathUtils.clamp(
       (Math.hypot(linearVelocity.x, linearVelocity.y, linearVelocity.z)
         + Math.hypot(angularVelocity.x, angularVelocity.y, angularVelocity.z) * TRACK_HALF_SPACING) / 2,
@@ -172,24 +214,26 @@ export function createPlayer() {
   player.userData.updateMotion = (deltaTime) => {
     motionTime += deltaTime;
     vibrationStrength = THREE.MathUtils.damp(vibrationStrength, movementStrength, 10, deltaTime);
-    // 临界阻尼弹簧按渲染帧更新，速度突变产生的倾斜会自然回正。
-    const frequency = bodyMotionSettings.recoveryFrequency;
-    const step = (pitchVelocity + frequency * bodyPitch) * deltaTime;
-    const decay = Math.exp(-frequency * deltaTime);
-    bodyPitch = THREE.MathUtils.clamp(
-      (bodyPitch + step) * decay,
-      -bodyMotionSettings.maxLeanAngle,
-      bodyMotionSettings.maxLeanAngle,
-    );
-    pitchVelocity = (pitchVelocity - frequency * step) * decay;
+    bodyShiftZ = THREE.MathUtils.damp(bodyShiftZ, targetShiftZ, bodyMotionSettings.shiftSpeed, deltaTime);
+    driveHeadYaw = THREE.MathUtils.damp(driveHeadYaw, targetDriveHeadYaw, bodyMotionSettings.driveHeadSpeed, deltaTime);
+    // 撞墙时仅产生前后方向（俯仰 + 前后平移）的冲击顿挫回弹
+    const impactFreq = 16;
+    const impactStep = (impactRecoilVel + impactFreq * impactRecoil) * deltaTime;
+    const impactDecay = Math.exp(-impactFreq * deltaTime);
+    impactRecoil = THREE.MathUtils.clamp((impactRecoil + impactStep) * impactDecay, -0.22, 0.22);
+    impactRecoilVel = (impactRecoilVel - impactFreq * impactStep) * impactDecay;
+
+    bodyMotion.position.x = 0;
     bodyMotion.position.y = -PLAYER_HALF_HEIGHT - 0.015 * TRACK_SCALE
       + leftTrack.mountPoint.y * TRACK_SCALE
+      + bodyLowerOffset
       + vibrationStrength * bodyMotionSettings.verticalVibration * Math.sin(motionTime * 67);
-    bodyMotion.rotation.x = bodyMotionSettings.restLeanAngle
-      + bodyPitch
-      + vibrationStrength * bodyMotionSettings.pitchVibration * Math.sin(motionTime * 59);
+    bodyMotion.position.z = leftTrack.mountPoint.z * TRACK_SCALE + bodyShiftZ + impactRecoil * 0.24;
+    bodyMotion.rotation.x = bodyMotionSettings.restLeanAngle * (1 - bodyLowerFactor)
+      + vibrationStrength * bodyMotionSettings.pitchVibration * Math.sin(motionTime * 59)
+      + impactRecoil * 0.85;
     bodyMotion.rotation.z = vibrationStrength * bodyMotionSettings.rollVibration * Math.sin(motionTime * 73 + 0.8);
-    articulation.updateMotion(motionTime, vibrationStrength);
+    articulation.updateMotion(motionTime, vibrationStrength, driveHeadYaw);
     bodyAssembly.updateMotion(motionTime, vibrationStrength, deltaTime);
   };
 

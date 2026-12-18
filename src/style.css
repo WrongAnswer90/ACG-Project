@@ -58,7 +58,7 @@ body {
 
 #game {
   display: block;
-  filter: grayscale(var(--impact-grayscale, 0));
+  filter: grayscale(clamp(0, calc(var(--impact-grayscale, 0) + var(--power-grayscale, 0)), 1)) blur(calc(var(--power-blur, 0px) + var(--impact-blur, 0px)));
   transition: transform 0.9s ease;
 }
 
@@ -70,6 +70,368 @@ body {
   pointer-events: none;
 }
 
+.impact-noise {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  opacity: var(--impact-noise-opacity, 0);
+  background-size: 160px 160px;
+  background-repeat: repeat;
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+
+.low-power-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: radial-gradient(ellipse at center, transparent 48%, rgb(210 24 24 / 78%) 100%);
+  opacity: var(--low-power-vignette-opacity, 0);
+  filter: grayscale(var(--power-grayscale, 0)) blur(var(--power-blur, 0px));
+  pointer-events: none;
+}
+
+.power-surge-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  opacity: var(--power-surge-opacity, 0);
+  background:
+    radial-gradient(ellipse at center, transparent 46%, rgb(72 240 255 / 42%) 86%, rgb(170 252 255 / 68%) 100%),
+    repeating-linear-gradient(
+      0deg,
+      rgb(120 245 255 / 10%) 0px,
+      rgb(120 245 255 / 10%) 1px,
+      transparent 1px,
+      transparent 4px
+    );
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+
+.speed-boost-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  opacity: var(--speed-boost-opacity, 0);
+  background:
+    radial-gradient(ellipse at center, transparent 58%, rgb(55 215 245 / 26%) 90%, rgb(120 245 255 / 45%) 100%),
+    repeating-conic-gradient(
+      from 0deg at 50% 50%,
+      rgb(140 248 255 / 18%) 0deg 0.8deg,
+      transparent 0.8deg 9deg
+    );
+  -webkit-mask-image: radial-gradient(ellipse at center, transparent 48%, #000 88%);
+  mask-image: radial-gradient(ellipse at center, transparent 48%, #000 88%);
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+
+.power-hud.is-surging {
+  border-color: rgb(140 250 255 / 92%);
+  box-shadow: 0 0 18px rgb(90 240 255 / 45%), inset 0 0 16px rgb(120 248 255 / 26%);
+}
+
+.power-hud.is-surging .power-hud__value {
+  color: #b4ffff;
+}
+
+.power-hud.is-surging .power-hud__fill {
+  background: linear-gradient(90deg, #62ecff 0%, #d8ffff 100%);
+  box-shadow: 0 0 14px rgb(160 255 255 / 85%);
+}
+
+.power-hud {
+  position: absolute;
+  top: 22px;
+  left: 24px;
+  z-index: 4;
+  min-width: 210px;
+  padding: 12px 16px 14px;
+  background: rgb(16 23 30 / 62%);
+  border: 1px solid rgb(150 190 220 / 35%);
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+  backdrop-filter: blur(8px);
+  box-shadow: inset 0 0 20px rgb(120 190 230 / 10%);
+  filter: grayscale(var(--power-grayscale, 0)) blur(var(--power-blur, 0px));
+  pointer-events: none;
+}
+
+.power-hud::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border: 1px solid rgb(175 215 240 / 18%);
+  clip-path: polygon(0 0, calc(100% - 11px) 0, 100% 11px, 100% 100%, 11px 100%, 0 calc(100% - 11px));
+  pointer-events: none;
+}
+
+.power-hud__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+  color: rgb(208 228 242 / 88%);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.power-hud__value {
+  font-size: 16px;
+  color: #7ee8fa;
+}
+
+.power-hud__bar {
+  position: relative;
+  height: 10px;
+  padding: 2px;
+  background: rgb(8 12 16 / 75%);
+  border: 1px solid rgb(140 180 205 / 35%);
+}
+
+.power-hud__fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  will-change: transform;
+  background: linear-gradient(90deg, #3ac7e8 0%, #6bf7d0 100%);
+  box-shadow: 0 0 10px rgb(107 247 208 / 45%);
+}
+
+.power-hud.is-low-power {
+  border-color: rgb(255 92 92 / 75%);
+}
+
+.power-hud.is-low-power .power-hud__value {
+  color: #ff6b6b;
+}
+
+.power-hud.is-low-power .power-hud__fill {
+  background: linear-gradient(90deg, #d93838 0%, #ff7a45 100%);
+  box-shadow: 0 0 10px rgb(255 82 82 / 65%);
+}
+
+@keyframes power-hud-blink {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.38;
+  }
+}
+
+.scene-fade {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: #000;
+  opacity: 1;
+  pointer-events: none;
+  transition: opacity 1.5s ease-out;
+}
+
+.scene-fade.is-faded {
+  opacity: 0;
+}
+
+.battery-hud {
+  position: absolute;
+  right: 24px;
+  bottom: 24px;
+  z-index: 2;
+  padding: 14px 18px 16px;
+  background: rgb(16 23 30 / 62%);
+  border: 1px solid rgb(150 190 220 / 35%);
+  clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px);
+  backdrop-filter: blur(8px);
+  box-shadow: inset 0 0 24px rgb(120 190 230 / 10%);
+  filter: grayscale(var(--power-grayscale, 0)) blur(var(--power-blur, 0px));
+  pointer-events: none;
+}
+
+.battery-hud::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border: 1px solid rgb(175 215 240 / 18%);
+  clip-path: polygon(13px 0, 100% 0, 100% calc(100% - 13px), calc(100% - 13px) 100%, 0 100%, 0 13px);
+  pointer-events: none;
+}
+
+.battery-hud__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgb(165 205 230 / 24%);
+  color: rgb(208 228 242 / 88%);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.battery-hud__count {
+  padding: 2px 8px;
+  background: rgb(100 215 235 / 14%);
+  border: 1px solid rgb(126 232 250 / 35%);
+  color: #8beeff;
+  clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px);
+}
+
+.battery-slots {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+  margin-top: 12px;
+}
+
+.battery-slot {
+  position: relative;
+  width: 50px;
+  height: 86px;
+  border: 1px solid rgb(140 175 200 / 32%);
+  background: rgb(10 15 20 / 48%);
+  clip-path: polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px);
+  box-sizing: border-box;
+  overflow: visible;
+  transition: border-color 0.25s ease, background 0.25s ease, box-shadow 0.25s ease;
+}
+
+.battery-slot__wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.battery-slot__led {
+  width: 24px;
+  height: 4px;
+  background: rgb(210 95 95 / 42%);
+  border: 1px solid rgb(150 185 210 / 22%);
+  transition: background 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.battery-slot__wrap.is-filled .battery-slot__led {
+  background: #6bf7d0;
+  border-color: #b4ffea;
+  box-shadow: 0 0 10px #6bf7d0;
+}
+
+.battery-slot__ghost {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 1;
+  transition: opacity 0.2s ease;
+}
+
+.battery-slot__icon {
+  position: absolute;
+  inset: -4px 0 0 0;
+  width: 100%;
+  height: calc(100% + 4px);
+  opacity: 0;
+  transform: translateY(-10px);
+  transition: opacity 0.28s ease-out, transform 0.28s ease-out;
+}
+
+.battery-slot.is-filled {
+  border-color: rgb(130 230 245 / 72%);
+  background: rgb(32 58 72 / 58%);
+  box-shadow: inset 0 0 16px rgb(90 220 240 / 30%);
+}
+
+.battery-slot.is-filled .battery-slot__led {
+  background: #6bf7d0;
+  box-shadow: 0 0 8px #6bf7d0;
+}
+
+.battery-slot.is-filled .battery-slot__ghost {
+  opacity: 0;
+}
+
+.battery-slot.is-filled .battery-slot__icon {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.battery-hud__arcs {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+
+.battery-hud.is-discharging {
+  border-color: rgb(140 250 255 / 95%);
+  box-shadow: 0 0 24px rgb(90 245 255 / 55%), inset 0 0 24px rgb(120 248 255 / 35%);
+}
+
+.battery-hud.is-overload-warn {
+  border-color: rgb(255 72 72 / 95%);
+  background: rgb(52 16 18 / 78%);
+  box-shadow: 0 0 24px rgb(255 60 60 / 48%), inset 0 0 20px rgb(255 60 60 / 32%);
+  animation: battery-overload-shake 0.45s ease-in-out;
+}
+
+.battery-overload-toast {
+  position: absolute;
+  right: 24px;
+  bottom: 174px;
+  z-index: 4;
+  padding: 7px 14px;
+  background: rgb(46 14 16 / 88%);
+  border: 1px solid rgb(255 95 95 / 85%);
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+  color: #ff9c9c;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  box-shadow: 0 0 16px rgb(255 60 60 / 35%);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.battery-overload-toast.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@keyframes battery-arc-flash {
+  0% {
+    opacity: 1;
+  }
+  30% {
+    opacity: 0.35;
+  }
+  55% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes battery-overload-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-6px); }
+  40% { transform: translateX(6px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
 .door-prompt {
   position: absolute;
   z-index: 1;
@@ -79,6 +441,7 @@ body {
   height: 52px;
   color: #f3faff;
   transform: translate(-50%, -50%) scale(var(--prompt-scale, 1));
+  filter: grayscale(var(--power-grayscale, 0)) blur(var(--power-blur, 0px));
   transition: transform 90ms linear;
   pointer-events: none;
 }
@@ -143,7 +506,7 @@ body {
 
 .is-dead #game {
   transition: filter 0.65s ease, transform 0.9s ease;
-  filter: grayscale(0.55) brightness(0.94);
+  filter: grayscale(clamp(0.75, var(--power-grayscale, 0.75), 1)) blur(max(5px, var(--power-blur, 5px))) brightness(0.88);
   transform: scale(1.06) rotate(-1deg);
 }
 
@@ -198,6 +561,27 @@ body {
 
 .death-actions button:active {
   background: #252a30;
+}
+
+.power-debug-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.power-debug-control button {
+  padding: 2px 8px;
+  border: 1px solid #60788d;
+  border-radius: 4px;
+  color: #edf1f5;
+  background: #304558;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.power-debug-control button:hover {
+  background: #3d566d;
 }
 
 @keyframes death-fade-in {

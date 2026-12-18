@@ -70,7 +70,44 @@ import headDarkRoughness from '../assets/textures/head_dark_roughness.jpg';
 import headDarkMetalness from '../assets/textures/head_dark_metalness.jpg';
 import headDarkBump from '../assets/textures/head_dark_bump.jpg';
 
+import batteryBodyMap from '../assets/textures/battery_body.jpg';
+import batteryBodyRoughness from '../assets/textures/battery_body_roughness.jpg';
+import batteryBodyMetalness from '../assets/textures/battery_body_metalness.jpg';
+import batteryBodyBump from '../assets/textures/battery_body_bump.jpg';
+
+import batteryTapeMap from '../assets/textures/battery_tape.jpg';
+import batteryTapeRoughness from '../assets/textures/battery_tape_roughness.jpg';
+import batteryTapeMetalness from '../assets/textures/battery_tape_metalness.jpg';
+import batteryTapeBump from '../assets/textures/battery_tape_bump.jpg';
+
+import batteryTopMap from '../assets/textures/battery_top.jpg';
+import batteryTopRoughness from '../assets/textures/battery_top_roughness.jpg';
+import batteryTopMetalness from '../assets/textures/battery_top_metalness.jpg';
+import batteryTopBump from '../assets/textures/battery_top_bump.jpg';
+
+import gearRustMap from '../assets/textures/gear_rust.jpg';
+import gearRustRoughness from '../assets/textures/gear_rust_roughness.jpg';
+import gearRustMetalness from '../assets/textures/gear_rust_metalness.jpg';
+import gearRustBump from '../assets/textures/gear_rust_bump.jpg';
+
+import gearRust2Map from '../assets/textures/gear_rust_2.jpg';
+import gearRust2Roughness from '../assets/textures/gear_rust_2_roughness.jpg';
+import gearRust2Metalness from '../assets/textures/gear_rust_2_metalness.jpg';
+import gearRust2Bump from '../assets/textures/gear_rust_2_bump.jpg';
+
+import gearRust3Map from '../assets/textures/gear_rust_3.jpg';
+import gearRust3Roughness from '../assets/textures/gear_rust_3_roughness.jpg';
+import gearRust3Metalness from '../assets/textures/gear_rust_3_metalness.jpg';
+import gearRust3Bump from '../assets/textures/gear_rust_3_bump.jpg';
+
+import gearRust4Map from '../assets/textures/gear_rust_4.jpg';
+import gearRust4Roughness from '../assets/textures/gear_rust_4_roughness.jpg';
+import gearRust4Metalness from '../assets/textures/gear_rust_4_metalness.jpg';
+import gearRust4Bump from '../assets/textures/gear_rust_4_bump.jpg';
+
 const textureLoader = new THREE.TextureLoader();
+const textureCache = new Map();
+let preloadPromise = null;
 
 const TEXTURE_SETS = {
   bodySide: {
@@ -171,15 +208,101 @@ const TEXTURE_SETS = {
     bumpMap: headDarkBump,
     bumpScale: 0.016,
   },
+  batteryBody: {
+    map: batteryBodyMap,
+    roughnessMap: batteryBodyRoughness,
+    metalnessMap: batteryBodyMetalness,
+    bumpMap: batteryBodyBump,
+    bumpScale: 0.018,
+  },
+  batteryTape: {
+    map: batteryTapeMap,
+    roughnessMap: batteryTapeRoughness,
+    metalnessMap: batteryTapeMetalness,
+    bumpMap: batteryTapeBump,
+    bumpScale: 0.016,
+  },
+  batteryTop: {
+    map: batteryTopMap,
+    roughnessMap: batteryTopRoughness,
+    metalnessMap: batteryTopMetalness,
+    bumpMap: batteryTopBump,
+    bumpScale: 0.014,
+  },
+  gearRust: {
+    map: gearRustMap,
+    roughnessMap: gearRustRoughness,
+    metalnessMap: gearRustMetalness,
+    bumpMap: gearRustBump,
+    bumpScale: 0.022,
+  },
+  gearRust2: {
+    map: gearRust2Map,
+    roughnessMap: gearRust2Roughness,
+    metalnessMap: gearRust2Metalness,
+    bumpMap: gearRust2Bump,
+    bumpScale: 0.022,
+  },
+  gearRust3: {
+    map: gearRust3Map,
+    roughnessMap: gearRust3Roughness,
+    metalnessMap: gearRust3Metalness,
+    bumpMap: gearRust3Bump,
+    bumpScale: 0.022,
+  },
+  gearRust4: {
+    map: gearRust4Map,
+    roughnessMap: gearRust4Roughness,
+    metalnessMap: gearRust4Metalness,
+    bumpMap: gearRust4Bump,
+    bumpScale: 0.022,
+  },
 };
 
-function loadTexture(url, isColor = false) {
-  const texture = textureLoader.load(url);
+function loadTexture(url, isColor = false, onSettled) {
+  const key = `${url}|${isColor ? 'srgb' : 'linear'}`;
+  const cached = textureCache.get(key);
+  if (cached) {
+    onSettled?.();
+    return cached;
+  }
+  const texture = textureLoader.load(
+    url,
+    () => onSettled?.(),
+    undefined,
+    () => onSettled?.(),
+  );
   texture.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.anisotropy = 4;
+  textureCache.set(key, texture);
   return texture;
+}
+
+/**
+ * Preload all robot PBR textures in the background (e.g. while on the main menu)
+ * and resolve once every texture has finished loading or failed.
+ */
+export function preloadRobotTextures() {
+  if (preloadPromise) return preloadPromise;
+  const tasks = [];
+  for (const preset of Object.values(TEXTURE_SETS)) {
+    for (const [key, isColor] of [
+      ['map', true],
+      ['roughnessMap', false],
+      ['metalnessMap', false],
+      ['bumpMap', false],
+    ]) {
+      const url = preset[key];
+      if (!url) continue;
+      tasks.push(new Promise((resolve) => {
+        loadTexture(url, isColor, resolve);
+      }));
+    }
+  }
+  preloadPromise = Promise.all(tasks);
+  return preloadPromise;
 }
 
 /**

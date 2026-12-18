@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { createRobotPbrMaterial, createBoxGeometryWithWorldUV } from './createPbrMaterial.js';
+import { createRobotPbrMaterial, createBoxGeometryWithWorldUV, applyTriplanarUV, createSocketRivetGeometry } from './createPbrMaterial.js';
 
 const TRACK_WIDTH = 0.8;
 const PLATE_THICKNESS = 0.115;
@@ -27,8 +27,23 @@ export const topWheelMotionSettings = {
 const baseWheels = [
   { center: new THREE.Vector2(-1.25, 0.54), radius: 0.4 },
   { center: new THREE.Vector2(1.25, 0.54), radius: 0.4 },
-  { center: new THREE.Vector2(-0.45, 1.82), radius: 0.25 },
+  { center: new THREE.Vector2(-0.45, 1.82), radius: 0.4 },
 ];
+
+// 统一齿轮模数，保证所有相互咬合的齿轮齿距、齿高完全一致
+const GEAR_MODULE = 0.044;
+// 齿轮和钢板整体内移，确保完全收在履带宽度 (TRACK_WIDTH = 0.8) 内部
+const OUTER_GEAR_X = TRACK_WIDTH * 0.38;
+const INNER_PLATE_X = TRACK_WIDTH * 0.27;
+
+function gearRadii(teeth) {
+  const pitchRadius = (teeth * GEAR_MODULE) / 2;
+  return {
+    pitchRadius,
+    outerRadius: pitchRadius + 0.032,
+    rootRadius: pitchRadius - 0.036,
+  };
+}
 
 function createTrackPath(trackWheels) {
   let segments = [];
@@ -149,41 +164,41 @@ function createGearGeometry(outerRadius, rootRadius, teeth, width) {
     bevelSegments: 1,
   });
   geometry.center();
-  // 旋转使齿轮轴线沿 X 轴
+  // 旋转使齿轮轴线沿 X 轴，使用大于最大齿轮直径的 tileSize 避免平铺接缝
   geometry.rotateY(Math.PI / 2);
-  return geometry;
+  return applyTriplanarUV(geometry, 1.3);
 }
 
-function createPulley({ center, radius }, materials, { isDrive = false } = {}) {
+function createPulley({ center, radius }, materials, { isGear = false, teeth = 18, gearMaterial = materials.gear } = {}) {
   const pulley = new THREE.Group();
   pulley.position.set(0, center.y, -center.x);
 
   function addCylinder(r, width, material, x = 0) {
-    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, width, 40), material);
+    const mesh = new THREE.Mesh(applyTriplanarUV(new THREE.CylinderGeometry(r, r, width, 40), 0.5), material);
     mesh.rotation.z = Math.PI / 2;
     mesh.position.x = x;
     pulley.add(mesh);
   }
 
-  addCylinder(radius, TRACK_WIDTH * 0.76, materials.rubber);
-  const teeth = isDrive ? 12 : 16;
-  const gearGeometry = createGearGeometry(radius * 0.96, radius * 0.82, teeth, 0.04);
-
+  addCylinder(radius, TRACK_WIDTH * 0.72, materials.rubber);
+  const { outerRadius, rootRadius } = gearRadii(teeth);
   for (const side of [-1, 1]) {
-    const x = side * TRACK_WIDTH * 0.41;
-    // 两侧带齿链轮
-    const sprocket = new THREE.Mesh(gearGeometry, isDrive ? materials.hub : materials.steel);
-    sprocket.position.x = x;
-    pulley.add(sprocket);
-
-    addCylinder(radius * 0.66, 0.045, materials.inset, x + side * 0.024);
-    addCylinder(radius * 0.26, 0.085, materials.hub, x + side * 0.05);
-    for (let spokeIndex = 0; spokeIndex < 6; spokeIndex += 1) {
-      const angle = spokeIndex * Math.PI / 3;
-      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.026, radius * 0.56, 0.045), materials.steel);
-      spoke.position.set(x + side * 0.054, Math.cos(angle) * radius * 0.45, Math.sin(angle) * radius * 0.45);
-      spoke.rotation.x = angle;
-      pulley.add(spoke);
+    const x = side * OUTER_GEAR_X;
+    if (isGear) {
+      // E / D 为同一外层平面的带齿齿轮，统一模数确保与 A 严格咬合
+      const gearMesh = new THREE.Mesh(
+        createGearGeometry(outerRadius, rootRadius, teeth, 0.058),
+        gearMaterial,
+      );
+      gearMesh.position.x = x;
+      pulley.add(gearMesh);
+      addCylinder(rootRadius * 0.62, 0.064, materials.steel, x + side * 0.006);
+      addCylinder(rootRadius * 0.28, 0.078, materials.inset, x + side * 0.012);
+    } else {
+      // F 为纯滑轮（无齿）
+      addCylinder(radius * 0.92, 0.05, materials.steel, x);
+      addCylinder(radius * 0.65, 0.06, materials.inset, x + side * 0.006);
+      addCylinder(radius * 0.26, 0.075, materials.gear, x + side * 0.012);
     }
   }
   return pulley;
@@ -197,41 +212,143 @@ function createBogieChassis(materials) {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy);
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, thickness, len), material);
+    const mesh = new THREE.Mesh(createBoxGeometryWithWorldUV(width, thickness, len, 0.45), material);
     mesh.position.set(x, (a.y + b.y) / 2, -(a.x + b.x) / 2);
     mesh.rotation.x = Math.atan2(dy, dx);
     chassis.add(mesh);
     return mesh;
   }
 
-  const w0 = baseWheels[0].center; // (-1.25, 0.54)
-  const w1 = baseWheels[1].center; // ( 1.25, 0.54)
-  const w2 = baseWheels[2].center; // (-0.45, 1.65)
+  function addLayeredPlate(shapePoints, depth, x, material, bevel = 0.015, holes = []) {
+    const shape = new THREE.Shape();
+    shape.moveTo(shapePoints[0][0], shapePoints[0][1]);
+    for (let i = 1; i < shapePoints.length; i += 1) {
+      shape.lineTo(shapePoints[i][0], shapePoints[i][1]);
+    }
+    shape.closePath();
+    for (const h of holes) {
+      const holePath = new THREE.Path();
+      holePath.absarc(h.u, h.v, h.r, 0, Math.PI * 2, true);
+      shape.holes.push(holePath);
+    }
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth,
+      bevelEnabled: bevel > 0,
+      bevelThickness: bevel,
+      bevelSize: bevel,
+      bevelSegments: 1,
+    });
+    geo.translate(0, 0, -depth / 2);
+    geo.rotateY(Math.PI / 2);
+    applyTriplanarUV(geo, 0.65);
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.position.x = x;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    chassis.add(mesh);
+    return mesh;
+  }
+
+  const w0 = baseWheels[0].center; // (-1.25, 0.54) 后方齿轮 E
+  const w1 = baseWheels[1].center; // ( 1.25, 0.54) 前方滑轮 F
+  const w2 = baseWheels[2].center; // (-0.45, 1.82) 顶部齿轮 D
   const dynamicStruts = [];
   const topCaps = [];
 
-  // 内外两侧三角悬挂主梁，将三个轮子与底盘牢牢连成一体
-  for (const side of [-1, 1]) {
-    const frameX = side * TRACK_WIDTH * 0.49;
-    addStrut(w0, w1, 0.16, 0.055, frameX, materials.inset);
-    const frontStrut = addStrut(w0, w2, 0.14, 0.055, frameX, materials.inset);
-    const rearStrut = addStrut(w1, w2, 0.14, 0.055, frameX, materials.inset);
-    dynamicStruts.push(
-      { mesh: frontStrut, anchor: w0, frameX, baseLen: w0.distanceTo(w2) },
-      { mesh: rearStrut, anchor: w1, frameX, baseLen: w1.distanceTo(w2) },
-    );
+  // 内层核心箱体（收在最内侧，留出齿轮和滚轮空间）
+  addLayeredPlate(
+    [
+      [-0.78, 0.48],
+      [0.78, 0.48],
+      [0.72, 0.90],
+      [-0.08, 1.44],
+      [-0.66, 1.32],
+      [-0.80, 0.88],
+    ],
+    TRACK_WIDTH * 0.40,
+    0,
+    materials.inset,
+    0.014,
+  );
 
-    // 主梁外侧加强筋与轮轴端盖
+  // C 齿轮（双层：里面大齿轮嵌入斜钢板圆孔内，外面同心小齿轮位于 OUTER_GEAR_X 与 A 咬合）
+  const holeC = { u: 0.30, v: 0.84, r: 0.34 };
+  const rivetGeo = createSocketRivetGeometry(0.026, 0.012, 0.018, 14);
+
+  // 构建带轮缘凹槽的完整斜坡钢板（给 E、D、F 精确留出转动空间，并在 C 处抠出圆形空心）
+  function createCutoutSteelPlateShape() {
+    const s = new THREE.Shape();
+    const rWheel = 0.455;
+    s.moveTo(-0.80, 0.32);
+    s.lineTo(0.80, 0.32);
+    // 沿 F 轮内侧弧切
+    s.absarc(1.25, 0.54, rWheel, Math.PI * 1.12, Math.PI * 0.72, true);
+    s.lineTo(-0.04, 1.56);
+    // 沿 D 轮下缘弧切绕过 D
+    s.absarc(-0.45, 1.82, rWheel, -0.58, -2.56, true);
+    s.lineTo(-0.92, 0.88);
+    // 沿 E 轮内侧弧切回底边起点
+    s.absarc(-1.25, 0.54, rWheel, 0.78, -0.42, true);
+    s.closePath();
+
+    // 在钢板内部抠出 C 的圆形齿轮仓
+    const holePath = new THREE.Path();
+    holePath.absarc(holeC.u, holeC.v, holeC.r, 0, Math.PI * 2, true);
+    s.holes.push(holePath);
+    return s;
+  }
+
+  const plateGeo = new THREE.ExtrudeGeometry(createCutoutSteelPlateShape(), {
+    depth: 0.05,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.012,
+    bevelSegments: 1,
+  });
+  plateGeo.translate(0, 0, -0.025);
+  plateGeo.rotateY(Math.PI / 2);
+  applyTriplanarUV(plateGeo, 0.65);
+
+  // 内层斜坡钢板（位于 INNER_PLATE_X，C 处完全被钢板包围并抠出圆形空心）
+  for (const side of [-1, 1]) {
+    const plateMesh = new THREE.Mesh(plateGeo, materials.steel);
+    plateMesh.position.x = side * INNER_PLATE_X;
+    plateMesh.castShadow = true;
+    plateMesh.receiveShadow = true;
+    chassis.add(plateMesh);
+
+    // C 圆孔内壁圆柱套筒（用于容纳 C 的内侧大齿轮）
+    const cHousing = new THREE.Mesh(
+      applyTriplanarUV(new THREE.CylinderGeometry(holeC.r + 0.022, holeC.r + 0.022, 0.064, 32, 1, true), 0.4),
+      materials.inset,
+    );
+    cHousing.rotation.z = Math.PI / 2;
+    cHousing.position.set(side * INNER_PLATE_X, holeC.v, -holeC.u);
+    chassis.add(cHousing);
+
+    // 仅在没有齿轮的斜坡钢板空白区域加铆钉
+    for (const [rz, ry] of [
+      [-0.74, 0.62],
+      [-0.64, 0.92],
+      [-0.08, 1.32],
+    ]) {
+      const r = new THREE.Mesh(rivetGeo, materials.inset);
+      r.position.set(side * (INNER_PLATE_X + 0.032), ry, rz);
+      r.rotation.z = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+      chassis.add(r);
+    }
+
+    // 仅保留轮轴端盖
     baseWheels.forEach(({ center, radius }, wheelIdx) => {
       const cap = new THREE.Mesh(
-        new THREE.CylinderGeometry(radius * 0.34, radius * 0.34, 0.07, 16),
-        materials.steel,
+        applyTriplanarUV(new THREE.CylinderGeometry(radius * 0.24, radius * 0.26, 0.06, 16), 0.3),
+        materials.inset,
       );
       cap.rotation.z = Math.PI / 2;
-      cap.position.set(frameX + side * 0.015, center.y, -center.x);
+      cap.position.set(side * (OUTER_GEAR_X + 0.02), center.y, -center.x);
       chassis.add(cap);
       if (wheelIdx === 2) {
-        topCaps.push({ mesh: cap, x: frameX + side * 0.015 });
+        topCaps.push({ mesh: cap, x: side * (OUTER_GEAR_X + 0.02) });
       }
     });
   }
@@ -251,65 +368,89 @@ function createBogieChassis(materials) {
     }
   });
 
-  // 底部中间两个小承重托轮，贴合下履带
+  // 底部小滑轮已全部移除
   const rollers = [];
-  for (const rx of [-0.42, 0.42]) {
-    const roller = new THREE.Group();
-    roller.position.set(0, 0.30, -rx);
-    const drum = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.16, 0.16, TRACK_WIDTH * 0.72, 20),
-      materials.rubber,
-    );
-    drum.rotation.z = Math.PI / 2;
-    roller.add(drum);
-    const core = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.08, 0.08, TRACK_WIDTH * 1.02, 14),
-      materials.hub,
-    );
-    core.rotation.z = Math.PI / 2;
-    roller.add(core);
-    chassis.add(roller);
-    rollers.push(roller);
-  }
 
-  // 齿轮传动组件：外侧啮合中间传动齿轮，跟随主动轮反向啮合旋转
+  // 图中 A、C 传动齿轮组（按齿数比严格匹配 E/D 转速：E/D=18齿用基准半径0.4，则A=24齿等效半径0.4*24/18，C=8齿等效半径0.4*8/18）
   const transmissionGears = [];
-  const meshCenter = new THREE.Vector2(0.18, 1.1);
-  const gearRadius = 0.24;
-  const gearMesh = new THREE.Mesh(
-    createGearGeometry(gearRadius, gearRadius * 0.78, 12, 0.055),
-    materials.hub,
-  );
-  // 外侧传动齿轮放在外侧骨架旁
-  const outerGearGroup = new THREE.Group();
-  outerGearGroup.position.set(0, meshCenter.y, -meshCenter.x);
+  const basePitchFactor = 0.4 / 18;
+  const aPos = { u: -0.40, v: 0.90 };
+  const cPos = { u: holeC.u, v: holeC.v };
+  const angleAC = Math.atan2(cPos.v - aPos.v, cPos.u - aPos.u);
+  const angleCA = angleAC + Math.PI;
+  const stepA = (Math.PI * 2) / 24;
+  const stepC = (Math.PI * 2) / 8;
+  const phaseA = angleAC;
+  const phaseC = angleCA - 0.5 * stepC;
+
+  // A：外层中央大齿轮（24 齿）
+  const aSpec = gearRadii(24);
+  const gearAGroup = new THREE.Group();
+  gearAGroup.position.set(0, aPos.v, -aPos.u);
+  const gearAGeo = createGearGeometry(aSpec.outerRadius, aSpec.rootRadius, 24, 0.058);
   for (const side of [-1, 1]) {
-    const g = gearMesh.clone();
-    g.position.x = side * TRACK_WIDTH * 0.54;
-    outerGearGroup.add(g);
-    const pin = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.06, 0.06, 0.09, 12),
+    const aMesh = new THREE.Mesh(gearAGeo, materials.gear3);
+    aMesh.position.x = side * OUTER_GEAR_X;
+    gearAGroup.add(aMesh);
+    const aHub = new THREE.Mesh(
+      applyTriplanarUV(new THREE.CylinderGeometry(0.18, 0.20, 0.072, 20), 0.35),
       materials.steel,
     );
-    pin.rotation.z = Math.PI / 2;
-    pin.position.x = side * TRACK_WIDTH * 0.54;
-    outerGearGroup.add(pin);
+    aHub.rotation.z = Math.PI / 2;
+    aHub.position.x = side * OUTER_GEAR_X;
+    gearAGroup.add(aHub);
   }
-  chassis.add(outerGearGroup);
-  transmissionGears.push({ group: outerGearGroup, radius: gearRadius });
+  chassis.add(gearAGroup);
+  transmissionGears.push({
+    group: gearAGroup,
+    radius: basePitchFactor * 24,
+    dir: 1,
+    phase: phaseA,
+    baseY: aPos.v,
+    baseZ: -aPos.u,
+  });
 
-  // 另一组小惰轮齿轮啮合在驱动轮与前轮之间
-  const frontGearRadius = 0.17;
-  const frontGearGroup = new THREE.Group();
-  frontGearGroup.position.set(0, 1.08, 0.85);
-  const frontGearGeo = createGearGeometry(frontGearRadius, frontGearRadius * 0.76, 10, 0.05);
+  // C：双层齿轮（里面大齿轮嵌入钢板圆孔 INNER_PLATE_X，外面同心小齿轮 8 齿位于 OUTER_GEAR_X 与 A 严格咬合）
+  const cSmallSpec = gearRadii(8);
+  const cBigSpec = gearRadii(14);
+  const gearCGroup = new THREE.Group();
+  gearCGroup.position.set(0, holeC.v, -holeC.u);
+  const gearCBigGeo = createGearGeometry(cBigSpec.outerRadius, cBigSpec.rootRadius, 14, 0.05);
+  const gearCSmallGeo = createGearGeometry(cSmallSpec.outerRadius, cSmallSpec.rootRadius, 8, 0.058);
   for (const side of [-1, 1]) {
-    const fg = new THREE.Mesh(frontGearGeo, materials.steel);
-    fg.position.x = side * TRACK_WIDTH * 0.54;
-    frontGearGroup.add(fg);
+    const bigMesh = new THREE.Mesh(gearCBigGeo, materials.gear4);
+    bigMesh.position.x = side * INNER_PLATE_X;
+    gearCGroup.add(bigMesh);
+
+    const disc = new THREE.Mesh(
+      applyTriplanarUV(new THREE.CylinderGeometry(cBigSpec.rootRadius * 0.72, cBigSpec.rootRadius * 0.72, 0.045, 24), 0.35),
+      materials.steel,
+    );
+    disc.rotation.z = Math.PI / 2;
+    disc.position.x = side * ((INNER_PLATE_X + OUTER_GEAR_X) * 0.5);
+    gearCGroup.add(disc);
+
+    const smallMesh = new THREE.Mesh(gearCSmallGeo, materials.gear4);
+    smallMesh.position.x = side * OUTER_GEAR_X;
+    gearCGroup.add(smallMesh);
+
+    const cCap = new THREE.Mesh(
+      applyTriplanarUV(new THREE.CylinderGeometry(0.06, 0.065, 0.072, 14), 0.2),
+      materials.inset,
+    );
+    cCap.rotation.z = Math.PI / 2;
+    cCap.position.x = side * OUTER_GEAR_X;
+    gearCGroup.add(cCap);
   }
-  chassis.add(frontGearGroup);
-  transmissionGears.push({ group: frontGearGroup, radius: frontGearRadius });
+  chassis.add(gearCGroup);
+  transmissionGears.push({
+    group: gearCGroup,
+    radius: basePitchFactor * 8,
+    dir: -1,
+    phase: phaseC,
+    baseY: holeC.v,
+    baseZ: -holeC.u,
+  });
 
   return {
     chassis,
@@ -330,9 +471,9 @@ function createBogieChassis(materials) {
         mesh.rotation.x = Math.atan2(ddy, dx);
         mesh.scale.z = len / baseLen;
       }
-      // 中间传动齿轮跟随连杆一起联动微移
-      transmissionGears[0].group.position.set(0, 1.18 + dy * 0.5, -0.18 + dz * 0.5);
-      transmissionGears[1].group.position.set(0, 1.16 + dy * 0.5, 0.85 + dz * 0.5);
+      for (const gear of transmissionGears) {
+        gear.group.position.set(0, gear.baseY + dy * 0.4, gear.baseZ + dz * 0.4);
+      }
     },
   };
 }
@@ -410,10 +551,16 @@ export function createTrack() {
   const group = new THREE.Group();
   group.name = 'triangular-track-debug';
   const materials = {
-    steel: new THREE.MeshStandardMaterial({ color: 0x3a342e, metalness: 0.32, roughness: 0.82 }),
+    steel: createRobotPbrMaterial('headArmor'),
     rubber: new THREE.MeshStandardMaterial({ color: 0x1c2126, roughness: 0.9 }),
-    inset: new THREE.MeshStandardMaterial({ color: 0x221e1b, metalness: 0.28, roughness: 0.82 }),
-    hub: new THREE.MeshStandardMaterial({ color: 0x6e5a38, metalness: 0.38, roughness: 0.72 }),
+    inset: createRobotPbrMaterial('headDark'),
+    hub: createRobotPbrMaterial('headHood'),
+    gear: createRobotPbrMaterial('gearRust'),
+    gear2: createRobotPbrMaterial('gearRust2'),
+    gear3: createRobotPbrMaterial('gearRust3'),
+    gear4: createRobotPbrMaterial('gearRust4'),
+    gearDark: createRobotPbrMaterial('gearRust4'),
+    armorPlate: createRobotPbrMaterial('headArmor'),
     shoe: createRobotPbrMaterial('trackShoe'),
     pad: createRobotPbrMaterial('trackPad'),
   };
@@ -421,7 +568,20 @@ export function createTrack() {
     center: wheel.center.clone(),
     radius: wheel.radius,
   }));
-  const pulleys = wheels.map((wheel, index) => createPulley(wheel, materials, { isDrive: index === 2 }));
+  const pulleys = wheels.map((wheel, index) => createPulley(wheel, materials, {
+    isGear: index === 0 || index === 2,
+    teeth: 18,
+    gearMaterial: index === 0 ? materials.gear : materials.gear2,
+  }));
+  const pulleyPhases = wheels.map((wheel, index) => {
+    if (index === 1) return 0;
+    const angleToA = Math.atan2(0.90 - wheel.center.y, -0.40 - wheel.center.x);
+    const angleFromA = angleToA + Math.PI;
+    const stepA = (Math.PI * 2) / 24;
+    const step18 = (Math.PI * 2) / 18;
+    const toothPhaseOnA = (angleFromA - Math.atan2(0.84 - 0.90, 0.30 - (-0.40))) / stepA;
+    return angleToA + (toothPhaseOnA - 0.5) * step18;
+  });
   group.add(...pulleys);
 
   const { chassis, rollers, transmissionGears, updateTopLinkage } = createBogieChassis(materials);
@@ -500,6 +660,7 @@ export function createTrack() {
   const transform = new THREE.Object3D();
   const basis = new THREE.Matrix4();
   let offset = 0;
+  let totalTravel = 0;
   let wavePhase = 0;
   let flutterStrength = 0;
   let signedDriveStrength = 0;
@@ -585,6 +746,7 @@ export function createTrack() {
     mountPoint: new THREE.Vector3(0, wheels[2].center.y, -wheels[2].center.x),
     update(travelDistance) {
       offset = THREE.MathUtils.euclideanModulo(offset - travelDistance, path.length);
+      totalTravel += travelDistance;
       if (Math.abs(travelDistance) > 1e-5) {
         lastTravelDirection = Math.sign(travelDistance);
       }
@@ -607,19 +769,19 @@ export function createTrack() {
       }
       for (const [index, pulley] of pulleys.entries()) {
         pulley.rotation.x = THREE.MathUtils.euclideanModulo(
-          pulley.rotation.x - travelDistance / wheels[index].radius,
+          pulleyPhases[index] - totalTravel / wheels[index].radius,
           Math.PI * 2,
         );
       }
       for (const roller of rollers) {
         roller.rotation.x = THREE.MathUtils.euclideanModulo(
-          roller.rotation.x - travelDistance / 0.16,
+          -totalTravel / 0.15,
           Math.PI * 2,
         );
       }
       for (const gear of transmissionGears) {
         gear.group.rotation.x = THREE.MathUtils.euclideanModulo(
-          gear.group.rotation.x + travelDistance / gear.radius,
+          gear.phase + gear.dir * (totalTravel / gear.radius),
           Math.PI * 2,
         );
       }
