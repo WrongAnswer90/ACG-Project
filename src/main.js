@@ -76,7 +76,17 @@ async function startGame(mode = 'game') {
   app.classList.remove('is-dead');
   app.innerHTML = `
     <canvas id="game" aria-label="方块主角的三维场景"></canvas>
-    <div id="scene-fade" class="scene-fade" aria-hidden="true"></div>
+    <div id="scene-fade" class="scene-fade" aria-hidden="true">
+      <div id="loading-box" class="loading-box">
+        <div class="loading-box__header">
+          <span>LOADING ASSETS</span>
+          <span id="loading-progress-text">0%</span>
+        </div>
+        <div class="loading-box__bar">
+          <div id="loading-progress-fill" class="loading-box__fill"></div>
+        </div>
+      </div>
+    </div>
     <div class="impact-vignette" aria-hidden="true"></div>
     <div id="impact-noise" class="impact-noise" aria-hidden="true"></div>
     <div id="low-power-vignette" class="low-power-vignette" aria-hidden="true"></div>
@@ -219,8 +229,16 @@ async function startGame(mode = 'game') {
   `;
 
   const sceneFade = document.querySelector('#scene-fade');
-  await preloadRobotTextures();
+  const loadingBox = document.querySelector('#loading-box');
+  const loadingProgressText = document.querySelector('#loading-progress-text');
+  const loadingProgressFill = document.querySelector('#loading-progress-fill');
+  await preloadRobotTextures((loaded, total) => {
+    const ratio = total > 0 ? loaded / total : 1;
+    loadingProgressText.textContent = `${Math.round(ratio * 100)}% (${loaded}/${total})`;
+    loadingProgressFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
+  });
   if (session !== gameSession) return;
+  loadingBox.hidden = true;
 
   // 初始化场景和主角。
   const scene = createScene({ outdoorLighting: mode === 'test' });

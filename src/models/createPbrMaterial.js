@@ -280,12 +280,26 @@ function loadTexture(url, isColor = false, onSettled) {
   return texture;
 }
 
+const progressListeners = new Set();
+let preloadLoaded = 0;
+let preloadTotal = 0;
+
 /**
  * Preload all robot PBR textures in the background (e.g. while on the main menu)
  * and resolve once every texture has finished loading or failed.
  */
-export function preloadRobotTextures() {
-  if (preloadPromise) return preloadPromise;
+export function preloadRobotTextures(onProgress) {
+  if (onProgress) {
+    progressListeners.add(onProgress);
+    if (preloadTotal > 0) {
+      onProgress(preloadLoaded, preloadTotal);
+    }
+  }
+  if (preloadPromise) {
+    return preloadPromise.finally(() => {
+      if (onProgress) progressListeners.delete(onProgress);
+    });
+  }
   const tasks = [];
   for (const preset of Object.values(TEXTURE_SETS)) {
     for (const [key, isColor] of [
@@ -296,13 +310,25 @@ export function preloadRobotTextures() {
     ]) {
       const url = preset[key];
       if (!url) continue;
+      preloadTotal += 1;
       tasks.push(new Promise((resolve) => {
-        loadTexture(url, isColor, resolve);
+        loadTexture(url, isColor, () => {
+          preloadLoaded += 1;
+          for (const listener of progressListeners) {
+            listener(preloadLoaded, preloadTotal);
+          }
+          resolve();
+        });
       }));
     }
   }
+  if (preloadTotal === 0) {
+    for (const listener of progressListeners) listener(1, 1);
+  }
   preloadPromise = Promise.all(tasks);
-  return preloadPromise;
+  return preloadPromise.finally(() => {
+    if (onProgress) progressListeners.delete(onProgress);
+  });
 }
 
 /**
