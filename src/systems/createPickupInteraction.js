@@ -23,7 +23,6 @@ export function createPickupInteraction(player, physics, { onCollect } = {}) {
 
   function start(pickup) {
     if (!pickup || pickup.collected) return;
-    pickup.disableCollider?.();
     pickup.object.getWorldPosition(itemPosition);
     const position = physics.playerBody.translation();
     const targetYaw = Math.atan2(position.x - itemPosition.x, position.z - itemPosition.z);
@@ -63,6 +62,7 @@ export function createPickupInteraction(player, physics, { onCollect } = {}) {
       const distance = Math.hypot(dx, dz);
       if (distance <= CENTER_TOLERANCE) {
         action.phase = 'lower';
+        action.pickup.disableCollider?.();
       } else {
         const forwardX = -Math.sin(yaw);
         const forwardZ = -Math.cos(yaw);
