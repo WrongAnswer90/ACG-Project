@@ -1,7 +1,7 @@
 /**
  * Procedural branching fractal lightning Canvas 2D overlay for the battery bay.
  */
-export function createBatteryArcFx(canvas) {
+export function createBatteryArcFx(canvas, { getEndpoints } = {}) {
   const ctx = canvas.getContext('2d');
   let activeTime = 0;
   let duration = 0.65;
@@ -68,25 +68,40 @@ export function createBatteryArcFx(canvas) {
     ctx.clearRect(0, 0, w, h);
     if (alpha <= 0.01) return;
 
-    const boltCount = 3;
+    const boltCount = getEndpoints ? 1 : 3;
     for (let b = 0; b < boltCount; b++) {
-      const y1 = h * (0.28 + Math.random() * 0.58);
-      const y2 = h * (0.25 + Math.random() * 0.62);
-      const x1 = w * (0.04 + Math.random() * 0.14);
-      const x2 = w * (0.82 + Math.random() * 0.14);
-      const pts = buildBoltPoints(x1, y1, x2, y2, h * 0.28, 7);
-      strokeBolt(pts, 1.4, alpha, false);
+      let x1;
+      let y1;
+      let x2;
+      let y2;
+      let displace;
+      if (getEndpoints) {
+        const [start, end] = getEndpoints(w, h);
+        x1 = start[0] + (Math.random() - 0.5) * 8;
+        y1 = start[1] + (Math.random() - 0.5) * 8;
+        x2 = end[0] + (Math.random() - 0.5) * 8;
+        y2 = end[1] + (Math.random() - 0.5) * 8;
+        displace = Math.hypot(x2 - x1, y2 - y1) * 0.045;
+      } else {
+        y1 = h * (0.28 + Math.random() * 0.58);
+        y2 = h * (0.25 + Math.random() * 0.62);
+        x1 = w * (0.04 + Math.random() * 0.14);
+        x2 = w * (0.82 + Math.random() * 0.14);
+        displace = h * 0.28;
+      }
+      const pts = buildBoltPoints(x1, y1, x2, y2, displace, 7);
+      strokeBolt(pts, getEndpoints ? 1.5 : 1.4, alpha, false);
 
       // 分叉细电弧
-      const branchCount = 2 + Math.floor(Math.random() * 2);
+      const branchCount = getEndpoints ? 2 : 2 + Math.floor(Math.random() * 2);
       for (let f = 0; f < branchCount; f++) {
         const idx = Math.floor(pts.length * (0.2 + Math.random() * 0.6));
         const [bx, by] = pts[idx];
         const angle = (Math.random() - 0.5) * Math.PI * 0.85;
-        const dist = w * (0.12 + Math.random() * 0.16);
+        const dist = getEndpoints ? (100 + Math.random() * 26) : (w * (0.12 + Math.random() * 0.16));
         const ex = bx + Math.cos(angle) * dist * (Math.random() < 0.5 ? 1 : -1);
         const ey = by + Math.sin(angle) * dist;
-        const branchPts = buildBoltPoints(bx, by, ex, ey, h * 0.12, 5);
+        const branchPts = buildBoltPoints(bx, by, ex, ey, getEndpoints ? 12 : h * 0.12, 5);
         strokeBolt(branchPts, 0.75, alpha * 0.78, true);
       }
     }

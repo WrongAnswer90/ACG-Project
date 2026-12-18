@@ -20,20 +20,43 @@ export function createPlayerController(physics) {
   const lateralImpulse = new THREE.Vector3();
   let speedLimit = settings.maxSpeed;
   let speedMultiplier = 1;
+  let stunZeroRemaining = 0;
+  let stunRecoverRemaining = 0;
+  let stunRecoverDuration = 1;
+  let controlScale = 1;
 
   return {
+    triggerStun(zeroSeconds = 1, recoverSeconds = 1) {
+      stunZeroRemaining = Math.max(stunZeroRemaining, zeroSeconds);
+      stunRecoverDuration = Math.max(recoverSeconds, 0.01);
+      stunRecoverRemaining = stunRecoverDuration;
+      controlScale = 0;
+    },
     setSpeedMultiplier(multiplier) {
       speedMultiplier = multiplier;
     },
     get speedMultiplier() {
       return speedMultiplier;
     },
+    get currentMaxSpeed() {
+      return settings.maxSpeed * speedMultiplier;
+    },
     get currentSprintMaxSpeed() {
       return settings.sprintMaxSpeed * speedMultiplier;
     },
     update(input, body, deltaTime) {
+      if (stunZeroRemaining > 0) {
+        stunZeroRemaining = Math.max(0, stunZeroRemaining - deltaTime);
+        controlScale = 0;
+      } else if (stunRecoverRemaining > 0) {
+        stunRecoverRemaining = Math.max(0, stunRecoverRemaining - deltaTime);
+        controlScale = 1 - stunRecoverRemaining / stunRecoverDuration;
+      } else {
+        controlScale = 1;
+      }
+
       speedLimit = (input.isPressed('ShiftLeft') || input.isPressed('ShiftRight')
-        ? settings.sprintMaxSpeed : settings.maxSpeed) * speedMultiplier;
+        ? settings.sprintMaxSpeed : settings.maxSpeed) * speedMultiplier * controlScale;
       const turn = Number(input.isPressed('KeyA')) - Number(input.isPressed('KeyD'));
       const throttle = Number(input.isPressed('KeyW')) - Number(input.isPressed('KeyS'));
 
@@ -41,21 +64,22 @@ export function createPlayerController(physics) {
       body.resetForces(true);
       body.resetTorques(true);
 
-      if (turn !== 0) {
+      if (turn !== 0 && controlScale > 0) {
         const angularVelocity = body.angvel();
-        const targetSpeed = turn * settings.maxTurnSpeed;
+        const targetSpeed = turn * settings.maxTurnSpeed * controlScale;
         const requiredAcceleration = (targetSpeed - angularVelocity.y) / deltaTime;
         const turnInertia = body.principalInertia().y;
         const requiredTorque = requiredAcceleration * turnInertia;
+        const maxTorque = settings.turnTorque * controlScale;
         const limitedTorque = THREE.MathUtils.clamp(
           requiredTorque,
-          -settings.turnTorque,
-          settings.turnTorque,
+          -maxTorque,
+          maxTorque,
         );
         body.addTorque({ x: 0, y: limitedTorque, z: 0 }, true);
       }
 
-      if (throttle === 0) {
+      if (throttle === 0 || controlScale <= 0) {
         return;
       }
 
@@ -65,9 +89,9 @@ export function createPlayerController(physics) {
       worldCenterOfMass.copy(body.worldCom());
       drivePoint.copy(localDrivePoint).applyQuaternion(bodyRotation).add(worldCenterOfMass);
       body.addForceAtPoint({
-        x: forward.x * throttle * settings.driveForce * speedMultiplier,
+        x: forward.x * throttle * settings.driveForce * speedMultiplier * controlScale,
         y: 0,
-        z: forward.z * throttle * settings.driveForce * speedMultiplier,
+        z: forward.z * throttle * settings.driveForce * speedMultiplier * controlScale,
       }, drivePoint, true);
     },
 
@@ -109,10 +133,11 @@ export function createPlayerController(physics) {
 
     limitTurnSpeed(body) {
       const angularVelocity = body.angvel();
+      const maxTurn = settings.maxTurnSpeed * controlScale;
       const limitedY = THREE.MathUtils.clamp(
         angularVelocity.y,
-        -settings.maxTurnSpeed,
-        settings.maxTurnSpeed,
+        -maxTurn,
+        maxTurn,
       );
       if (limitedY === angularVelocity.y) {
         return;

@@ -90,7 +90,7 @@ async function startGame(mode = 'game') {
       <div class="power-hud__bar">
         <div id="power-hud-fill" class="power-hud__fill"></div>
       </div>
-      <canvas id="battery-arcs-canvas" class="battery-hud__arcs" aria-hidden="true"></canvas>
+      <canvas id="power-arcs-canvas" class="battery-hud__arcs" aria-hidden="true"></canvas>
     </div>
     <div id="battery-overload-toast" class="battery-overload-toast" role="status">OVERLOAD // 核心过载禁止叠充</div>
     <div id="door-prompt" class="door-prompt" hidden aria-label="按住 E 开关门">
@@ -276,6 +276,7 @@ async function startGame(mode = 'game') {
   const POWER_DRAIN_BOOST = 0.8;
   const BATTERY_POWER_SURGE = 25;
   const POWER_SURGE_RATE = 38;
+  const IMPACT_POWER_LOSS = 5;
   const BOOST_DURATION = 5;
   const DOUBLE_Q_INTERVAL_MS = 320;
   let power = POWER_MAX;
@@ -292,6 +293,7 @@ async function startGame(mode = 'game') {
   const speedBoostOverlay = document.querySelector('#speed-boost-overlay');
   const batteryOverloadToast = document.querySelector('#battery-overload-toast');
   const batteryArcFx = createBatteryArcFx(document.querySelector('#battery-arcs-canvas'));
+  const powerArcFx = createBatteryArcFx(document.querySelector('#power-arcs-canvas'));
   const powerSlider = document.querySelector('#power-slider');
   const powerSliderValue = document.querySelector('#power-slider-value');
   const powerMinus1 = document.querySelector('#power-minus-1');
@@ -413,17 +415,18 @@ async function startGame(mode = 'game') {
   updateMotionBlurSettings();
   const impactVignette = document.querySelector('.impact-vignette');
   const impactNoise = document.querySelector('#impact-noise');
-  const IMPACT_NOISE_MAX_OPACITY = 0.42;
-  const IMPACT_BLUR_MAX_PX = 9;
+  const IMPACT_NOISE_MAX_OPACITY = 0.65;
+  const IMPACT_BLUR_MAX_PX = 16;
+  const IMPACT_HOLD_DURATION = 1;
   {
     const noiseCanvas = document.createElement('canvas');
-    noiseCanvas.width = 160;
-    noiseCanvas.height = 160;
+    noiseCanvas.width = 256;
+    noiseCanvas.height = 256;
     const nCtx = noiseCanvas.getContext('2d');
-    const imgData = nCtx.createImageData(160, 160);
+    const imgData = nCtx.createImageData(256, 256);
     for (let i = 0; i < imgData.data.length; i += 4) {
       const rnd = Math.random();
-      const bright = rnd > 0.86 ? Math.round(170 + Math.random() * 85) : 0;
+      const bright = rnd > 0.94 ? Math.round(180 + Math.random() * 75) : 0;
       imgData.data[i] = bright;
       imgData.data[i + 1] = bright;
       imgData.data[i + 2] = bright;
@@ -618,13 +621,13 @@ async function startGame(mode = 'game') {
     batteryHud.setAttribute('aria-label', `电池槽位（${batteryCount} / ${MAX_BATTERY_SLOTS}）`);
 
     powerSurgeRemaining += BATTERY_POWER_SURGE;
-    powerSurgeFx = 1;
+    powerSurgeFx = 1.35;
     boostRemaining = BOOST_DURATION;
-    dischargeFxTimer = 0.65;
-    batteryArcFx.trigger(0.65);
+    dischargeFxTimer = 0.75;
+    batteryArcFx.trigger(0.75);
+    powerArcFx.trigger(0.75);
     batteryHud.classList.add('is-discharging');
     playerController.setSpeedMultiplier(1.5);
-    impactThreshold = playerController.currentSprintMaxSpeed * 1.5;
   }
 
   function onDoorPromptKeyDown(event) {
@@ -706,16 +709,15 @@ async function startGame(mode = 'game') {
   const angularVelocityStatus = document.querySelector('#angular-velocity-status');
   const movementKeys = ['KeyW', 'KeyA', 'KeyS', 'KeyD'];
   const rawAngularVelocity = new THREE.Vector3();
-  // 单个物理步的线速度突变阈值，以及事件最短间隔。
-  let impactThreshold = playerController.currentSprintMaxSpeed * 1.5;
+  // 撞墙仅触发蓝色电火花、轻微蓝色边缘光晕与小幅震动（无惩罚/无噪点）。
+  const BASE_IMPACT_THRESHOLD = 6.7;
   const IMPACT_COOLDOWN = 0.3;
   const impactPreviousVelocity = new THREE.Vector3().copy(physics.playerBody.linvel());
   const impactDirection = new THREE.Vector3();
   const impactOrigin = new THREE.Vector3();
   const impactSparks = createImpactSparks(scene);
   let impactCooldown = 0;
-  let impactGrayscale = 0;
-  let impactBlur = 0;
+  let impactBlueFlash = 0;
 
   // 所有死亡条件统一进入这里，后续机关或危险区域也可调用。
   function endGame(reason) {
@@ -815,19 +817,18 @@ async function startGame(mode = 'game') {
       const linearChange = impactDirection.length();
       impactPreviousVelocity.copy(bodyLinearVelocity);
       impactCooldown = Math.max(0, impactCooldown - physics.fixedTimeStep);
-      if (impactCooldown === 0 && linearChange >= impactThreshold) {
-        const strength = THREE.MathUtils.clamp(linearChange / (impactThreshold * 2), 0, 1);
+      if (impactCooldown === 0 && linearChange >= BASE_IMPACT_THRESHOLD) {
+        const strength = THREE.MathUtils.clamp(linearChange / (BASE_IMPACT_THRESHOLD * 2), 0, 1);
         impactCooldown = IMPACT_COOLDOWN;
-        impactGrayscale = Math.max(impactGrayscale, strength * 0.3);
-        impactBlur = Math.max(impactBlur, strength * IMPACT_BLUR_MAX_PX);
-        cameraController.triggerImpact(strength);
+        impactBlueFlash = Math.max(impactBlueFlash, Math.max(0.55, strength));
+        cameraController.triggerImpact(strength * 0.45);
         const pos = physics.playerBody.translation();
         const dir = impactDirection.clone().setY(0);
         if (dir.lengthSq() > 1e-4) dir.normalize();
         const forwardVec = new THREE.Vector3(0, 0, -1).applyQuaternion(player.quaternion);
         const rightVec = new THREE.Vector3(1, 0, 0).applyQuaternion(player.quaternion);
         const forwardImpact = dir.dot(forwardVec);
-        player.userData.triggerBodyImpact(Math.max(0.45, strength), forwardImpact >= 0 ? -1 : 1);
+        player.userData.triggerBodyImpact(Math.max(0.25, strength * 0.45), forwardImpact >= 0 ? -1 : 1);
         const sparkStrength = Math.max(0.55, strength);
         for (const side of [-1, 1]) {
           impactOrigin.set(
@@ -838,9 +839,6 @@ async function startGame(mode = 'game') {
           const sideDir = rightVec.clone().multiplyScalar(side);
           impactSparks.emit(impactOrigin, sideDir, sparkStrength);
         }
-        window.dispatchEvent(new CustomEvent('robot-velocity-impact', {
-          detail: { linearChange, strength },
-        }));
       }
       rawAngularVelocity.set(
         bodyAngularVelocity.x,
@@ -886,9 +884,11 @@ async function startGame(mode = 'game') {
       const isMoving = (manualActive && (forwardBackHeld || turnHeld))
         || Math.hypot(lvPower.x, lvPower.z) > 0.08
         || Math.abs(avPower.y) > 0.08;
-      const drainRate = isBoosting
-        ? POWER_DRAIN_BOOST
-        : (isMoving ? POWER_DRAIN_MOVE : POWER_DRAIN_IDLE);
+      const drainRate = boostRemaining > 0
+        ? 0
+        : (isBoosting
+          ? POWER_DRAIN_BOOST
+          : (isMoving ? POWER_DRAIN_MOVE : POWER_DRAIN_IDLE));
       if (powerSurgeRemaining > 0) {
         const gain = Math.min(powerSurgeRemaining, POWER_SURGE_RATE * deltaTime);
         power = Math.min(POWER_MAX, power + gain);
@@ -900,7 +900,6 @@ async function startGame(mode = 'game') {
         boostRemaining = Math.max(0, boostRemaining - deltaTime);
         if (boostRemaining === 0) {
           playerController.setSpeedMultiplier(1);
-          impactThreshold = playerController.currentSprintMaxSpeed * 1.5;
         }
       }
       if (dischargeFxTimer > 0) {
@@ -914,9 +913,9 @@ async function startGame(mode = 'game') {
           batteryOverloadToast.classList.remove('is-visible');
         }
       }
-      powerSurgeFx *= Math.exp(-3.2 * deltaTime);
+      powerSurgeFx *= Math.exp(-2.4 * deltaTime);
       if (powerSurgeFx < 0.005) powerSurgeFx = 0;
-      powerSurgeOverlay.style.setProperty('--power-surge-opacity', powerSurgeFx.toFixed(4));
+      powerSurgeOverlay.style.setProperty('--power-surge-opacity', Math.min(1, powerSurgeFx).toFixed(4));
       const boostOpacity = boostRemaining > 0 ? (0.45 + 0.15 * Math.sin(time * 0.01)) : 0;
       speedBoostOverlay.style.setProperty('--speed-boost-opacity', boostOpacity.toFixed(4));
       cameraController.updateBoostFov(boostRemaining > 0, deltaTime);
@@ -953,6 +952,7 @@ async function startGame(mode = 'game') {
     player.userData.updateMotion(deltaTime);
     impactSparks.update(deltaTime);
     batteryArcFx.update(deltaTime);
+    powerArcFx.update(deltaTime);
     physics.syncPlayerColliders();
     doorController.syncVisuals();
 
@@ -960,17 +960,9 @@ async function startGame(mode = 'game') {
     cameraController.updateZoom(input.mouse.wheelDelta);
     cameraController.updateMotion(physics.playerBody.linvel(), physics.playerBody.angvel(), deltaTime);
     cameraController.updatePosition(deltaTime);
-    impactGrayscale *= Math.exp(-3.2 * deltaTime);
-    impactBlur *= Math.exp(-2.2 * deltaTime);
-    if (impactBlur < 0.02) impactBlur = 0;
-    renderer.domElement.style.setProperty('--impact-grayscale', impactGrayscale.toFixed(4));
-    renderer.domElement.style.setProperty('--impact-blur', `${impactBlur.toFixed(2)}px`);
-    const impactRatio = impactGrayscale / 0.3;
-    impactVignette.style.opacity = (impactRatio * 0.55).toFixed(4);
-    impactNoise.style.setProperty('--impact-noise-opacity', (impactRatio * IMPACT_NOISE_MAX_OPACITY).toFixed(4));
-    if (impactRatio > 0.01) {
-      impactNoise.style.backgroundPosition = `${Math.round(Math.random() * 160)}px ${Math.round(Math.random() * 160)}px`;
-    }
+    impactBlueFlash *= Math.exp(-5.5 * deltaTime);
+    if (impactBlueFlash < 0.005) impactBlueFlash = 0;
+    impactVignette.style.opacity = impactBlueFlash.toFixed(4);
     camera.updateMatrixWorld(true);
     updateDoorPrompt(time);
     let mouseDeltaSpeed = Math.hypot(input.mouse.deltaX, input.mouse.deltaY) / 28;

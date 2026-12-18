@@ -121,13 +121,13 @@ export function createImpactSparks(scene, maxParticles = 160) {
       positions[i * 6 + 5] = hz - velocities[i * 3 + 2] * streakScale;
 
       const fade = Math.pow(1 - t, 1.35);
-      // 头部亮红橙火花，尾部深红余晖
-      colors[i * 6] = 1.0 * fade;
-      colors[i * 6 + 1] = (0.34 - t * 0.22) * fade;
-      colors[i * 6 + 2] = 0.04 * fade;
-      colors[i * 6 + 3] = 0.85 * fade * 0.55;
-      colors[i * 6 + 4] = 0.06 * fade * 0.55;
-      colors[i * 6 + 5] = 0.01 * fade;
+      // 头部亮白青电火花，尾部电蓝余晖
+      colors[i * 6] = (0.72 - t * 0.55) * fade;
+      colors[i * 6 + 1] = (0.95 - t * 0.25) * fade;
+      colors[i * 6 + 2] = 1.0 * fade;
+      colors[i * 6 + 3] = 0.08 * fade * 0.6;
+      colors[i * 6 + 4] = (0.58 - t * 0.35) * fade * 0.65;
+      colors[i * 6 + 5] = 0.95 * fade * 0.65;
     }
 
     if (activeCount > 0) {

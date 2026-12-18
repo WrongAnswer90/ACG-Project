@@ -65,8 +65,10 @@ body {
 .impact-vignette {
   position: absolute;
   inset: 0;
-  background: radial-gradient(ellipse at center, transparent 40%, rgb(35 39 43 / 70%) 100%);
+  z-index: 3;
+  background: radial-gradient(ellipse at center, transparent 48%, rgb(48 195 255 / 48%) 100%);
   opacity: 0;
+  mix-blend-mode: screen;
   pointer-events: none;
 }
 
@@ -75,7 +77,7 @@ body {
   inset: 0;
   z-index: 3;
   opacity: var(--impact-noise-opacity, 0);
-  background-size: 160px 160px;
+  background-size: 128px 128px;
   background-repeat: repeat;
   mix-blend-mode: screen;
   pointer-events: none;
@@ -97,11 +99,11 @@ body {
   z-index: 3;
   opacity: var(--power-surge-opacity, 0);
   background:
-    radial-gradient(ellipse at center, transparent 46%, rgb(72 240 255 / 42%) 86%, rgb(170 252 255 / 68%) 100%),
+    radial-gradient(ellipse at center, transparent 32%, rgb(82 242 255 / 58%) 78%, rgb(205 254 255 / 88%) 100%),
     repeating-linear-gradient(
       0deg,
-      rgb(120 245 255 / 10%) 0px,
-      rgb(120 245 255 / 10%) 1px,
+      rgb(140 248 255 / 16%) 0px,
+      rgb(140 248 255 / 16%) 1px,
       transparent 1px,
       transparent 4px
     );
@@ -211,6 +213,17 @@ body {
 .power-hud.is-low-power .power-hud__fill {
   background: linear-gradient(90deg, #d93838 0%, #ff7a45 100%);
   box-shadow: 0 0 10px rgb(255 82 82 / 65%);
+}
+
+.power-hud.is-impact-shake {
+  animation: power-hud-impact-shake 0.28s ease-out;
+}
+
+@keyframes power-hud-impact-shake {
+  0%, 100% { transform: translate(0, 0); }
+  20% { transform: translate(-4px, 2px); }
+  45% { transform: translate(4px, -2px); }
+  70% { transform: translate(-2px, 1px); }
 }
 
 @keyframes power-hud-blink {

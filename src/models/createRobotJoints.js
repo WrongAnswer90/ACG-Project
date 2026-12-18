@@ -150,7 +150,7 @@ export function createRobotJoints(materials) {
     head.add(gimbalCap);
   }
   const headRoll = addJoint(head, 'head-roll', '头部侧倾', [0, 0, 0], 'z', -15, 15);
-  headRoll.scale.setScalar(1.22);
+  headRoll.scale.setScalar(1.22 * 1.2);
 
   // 方案 B 侧视主体轮廓（Z-Y 平面，沿 X 挤压）：保留后脑勺右上角直角，仅保留底部微倒角
   function createConceptBBodyGeometry(width) {
