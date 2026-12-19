@@ -533,11 +533,11 @@ export function createRobotJoints(materials) {
       const next = THREE.MathUtils.damp(joint.getValue(), targetValue, 12, deltaTime);
       joint.setValue(Math.abs(next - targetValue) < 0.2 ? targetValue : next);
     },
-    updateMotion(time, strength, driveHeadYaw = 0) {
+    updateMotion(time, strength, driveHeadYaw = 0, wakePose = null) {
       const dt = lastMotionTime === null ? 0 : THREE.MathUtils.clamp(time - lastMotionTime, 0, 0.1);
       lastMotionTime = time;
 
-      const isIdle = idleMotionSettings.enabled && !pressingArm && pressAmount < 0.01
+      const isIdle = !wakePose && idleMotionSettings.enabled && !pressingArm && pressAmount < 0.01
         && Math.abs(headLookYaw) < 0.01 && Math.abs(headLookPitch) < 0.01
         && Math.abs(driveHeadYaw) < 0.01 && strength < 0.04;
       idleStrength = THREE.MathUtils.lerp(idleStrength, isIdle ? 1 : 0, idleMotionSettings.fadeSpeed);
@@ -587,6 +587,15 @@ export function createRobotJoints(materials) {
         );
         if (name === 'neck-yaw') {
           angle += driveHeadYaw;
+        }
+        if (wakePose) {
+          const shiver = wakePose.shiver ?? 0;
+          if (name === 'neck-yaw') angle += (wakePose.neckYaw ?? 0) + shiver * 0.6;
+          else if (name === 'neck-pitch') angle += (wakePose.neckPitch ?? 0) + shiver * 0.5;
+          else if (name === 'head-pitch') angle += (wakePose.headPitch ?? 0);
+          else if (name === 'head-roll') angle += (wakePose.headRoll ?? 0) + shiver * 0.8;
+          else if (name === 'left-shoulder-pitch') angle += (wakePose.armPitch ?? 0) + shiver * 0.4;
+          else if (name === 'right-shoulder-pitch') angle += (wakePose.armPitch ?? 0) - shiver * 0.4;
         }
         if (idleStrength > 0.001) {
           if (name === 'neck-yaw') angle += idleStrength * headYaw;

@@ -105,6 +105,46 @@ import gearRust4Roughness from '../assets/textures/gear_rust_4_roughness.jpg';
 import gearRust4Metalness from '../assets/textures/gear_rust_4_metalness.jpg';
 import gearRust4Bump from '../assets/textures/gear_rust_4_bump.jpg';
 
+import envSteelWallMap from '../assets/textures/env_steel_wall.jpg';
+import envSteelWallRoughness from '../assets/textures/env_steel_wall_roughness.jpg';
+import envSteelWallMetalness from '../assets/textures/env_steel_wall_metalness.jpg';
+import envSteelWallBump from '../assets/textures/env_steel_wall_bump.jpg';
+
+import envFloorPlateMap from '../assets/textures/env_floor_plate.jpg';
+import envFloorPlateRoughness from '../assets/textures/env_floor_plate_roughness.jpg';
+import envFloorPlateMetalness from '../assets/textures/env_floor_plate_metalness.jpg';
+import envFloorPlateNormal from '../assets/textures/env_floor_plate_normal.jpg';
+
+import envGrateMap from '../assets/textures/env_grate.jpg';
+import envGrateRoughness from '../assets/textures/env_grate_roughness.jpg';
+import envGrateMetalness from '../assets/textures/env_grate_metalness.jpg';
+import envGrateBump from '../assets/textures/env_grate_bump.jpg';
+import envGrateAlpha from '../assets/textures/env_grate_alpha.png';
+
+import envPipeMetalMap from '../assets/textures/env_pipe_metal.jpg';
+import envPipeMetalRoughness from '../assets/textures/env_pipe_metal_roughness.jpg';
+import envPipeMetalMetalness from '../assets/textures/env_pipe_metal_metalness.jpg';
+import envPipeMetalBump from '../assets/textures/env_pipe_metal_bump.jpg';
+
+import envVoltageBoxMap from '../assets/textures/env_voltage_box.jpg';
+import envVoltageBoxRoughness from '../assets/textures/env_voltage_box_roughness.jpg';
+import envVoltageBoxMetalness from '../assets/textures/env_voltage_box_metalness.jpg';
+import envVoltageBoxBump from '../assets/textures/env_voltage_box_bump.jpg';
+
+import envRustWallMap from '../assets/textures/env_rust_wall.jpg';
+import envRustWallRoughness from '../assets/textures/env_rust_wall_roughness.jpg';
+import envRustWallMetalness from '../assets/textures/env_rust_wall_metalness.jpg';
+import envRustWallBump from '../assets/textures/env_rust_wall_bump.jpg';
+
+import envCorpseRustMap from '../assets/textures/env_corpse_rust.jpg';
+import envCorpseRustRoughness from '../assets/textures/env_corpse_rust_roughness.jpg';
+import envCorpseRustMetalness from '../assets/textures/env_corpse_rust_metalness.jpg';
+import envCorpseRustBump from '../assets/textures/env_corpse_rust_bump.jpg';
+
+import envRustFloorMap from '../assets/textures/env_rust_floor.jpg';
+import envRustFloorRoughness from '../assets/textures/env_rust_floor_roughness.jpg';
+import envRustFloorMetalness from '../assets/textures/env_rust_floor_metalness.jpg';
+
 const textureLoader = new THREE.TextureLoader();
 const textureCache = new Map();
 let preloadPromise = null;
@@ -257,6 +297,65 @@ const TEXTURE_SETS = {
     bumpMap: gearRust4Bump,
     bumpScale: 0.022,
   },
+  envSteelWall: {
+    map: envSteelWallMap,
+    roughnessMap: envSteelWallRoughness,
+    metalnessMap: envSteelWallMetalness,
+    bumpMap: envSteelWallBump,
+    bumpScale: 0.025,
+  },
+  envFloorPlate: {
+    map: envFloorPlateMap,
+    roughnessMap: envFloorPlateRoughness,
+    metalnessMap: envFloorPlateMetalness,
+    normalMap: envFloorPlateNormal,
+    normalScale: [1.15, 1.15],
+  },
+  envGrate: {
+    map: envGrateMap,
+    roughnessMap: envGrateRoughness,
+    metalnessMap: envGrateMetalness,
+    bumpMap: envGrateBump,
+    alphaMap: envGrateAlpha,
+    alphaTest: 0.5,
+    side: THREE.DoubleSide,
+    bumpScale: 0.028,
+  },
+  envPipeMetal: {
+    map: envPipeMetalMap,
+    roughnessMap: envPipeMetalRoughness,
+    metalnessMap: envPipeMetalMetalness,
+    bumpMap: envPipeMetalBump,
+    bumpScale: 0.022,
+  },
+  envVoltageBox: {
+    map: envVoltageBoxMap,
+    roughnessMap: envVoltageBoxRoughness,
+    metalnessMap: envVoltageBoxMetalness,
+    bumpMap: envVoltageBoxBump,
+    bumpScale: 0.02,
+  },
+  envRustWall: {
+    map: envRustWallMap,
+    roughnessMap: envRustWallRoughness,
+    metalnessMap: envRustWallMetalness,
+    bumpMap: envRustWallBump,
+    bumpScale: 0.032,
+  },
+  envCorpseRust: {
+    map: envCorpseRustMap,
+    roughnessMap: envCorpseRustRoughness,
+    metalnessMap: envCorpseRustMetalness,
+    bumpMap: envCorpseRustBump,
+    bumpScale: 0.03,
+  },
+  envRustFloor: {
+    map: envRustFloorMap,
+    roughnessMap: envRustFloorRoughness,
+    metalnessMap: envRustFloorMetalness,
+    normalMap: envFloorPlateNormal,
+    normalScale: [1.1, 1.1],
+  },
 };
 
 function loadTexture(url, isColor = false, onSettled) {
@@ -307,6 +406,8 @@ export function preloadRobotTextures(onProgress) {
       ['roughnessMap', false],
       ['metalnessMap', false],
       ['bumpMap', false],
+      ['normalMap', false],
+      ['alphaMap', false],
     ]) {
       const url = preset[key];
       if (!url) continue;
@@ -340,15 +441,32 @@ export function createRobotPbrMaterial(presetName) {
   if (!preset) {
     throw new Error(`Unknown PBR texture preset: ${presetName}`);
   }
-  return new THREE.MeshStandardMaterial({
+  const params = {
     map: loadTexture(preset.map, true),
     roughnessMap: loadTexture(preset.roughnessMap, false),
     metalnessMap: loadTexture(preset.metalnessMap, false),
-    bumpMap: loadTexture(preset.bumpMap, false),
-    bumpScale: preset.bumpScale,
     roughness: 1.0,
     metalness: 1.0,
-  });
+  };
+  if (preset.bumpMap) {
+    params.bumpMap = loadTexture(preset.bumpMap, false);
+    params.bumpScale = preset.bumpScale;
+  }
+  if (preset.normalMap) {
+    params.normalMap = loadTexture(preset.normalMap, false);
+    const [nx, ny] = preset.normalScale ?? [1, 1];
+    params.normalScale = new THREE.Vector2(nx, ny);
+  }
+  if (preset.alphaMap) {
+    params.alphaMap = loadTexture(preset.alphaMap, false);
+  }
+  if (preset.alphaTest !== undefined) {
+    params.alphaTest = preset.alphaTest;
+  }
+  if (preset.side !== undefined) {
+    params.side = preset.side;
+  }
+  return new THREE.MeshStandardMaterial(params);
 }
 
 /**
@@ -454,4 +572,226 @@ export function applyTriplanarUV(geometry, tileSize = 0.55) {
   }
   geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   return geometry;
+}
+
+/**
+ * Inject randomized, non-repeating world-space 3D FBM rust, vertical drip streaks
+ * (for walls), damp floor-edge corrosion, and oil grime stains onto a standard PBR material.
+ */
+export function applyWorldSpaceRust(material, {
+  mode = 'floor',
+  seed = Math.random() * 100,
+  rustScale = 0.34,
+  rustStrength = 0.85,
+  grimeStrength = 0.5,
+  dampHeight = 1.6,
+} = {}) {
+  const modeId = mode === 'wall' ? 1.0 : (mode === 'metal' ? 2.0 : 0.0);
+  material.customProgramCacheKey = () => `world-rust-${mode}`;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uRustSeed = { value: seed };
+    shader.uniforms.uRustScale = { value: rustScale };
+    shader.uniforms.uRustStrength = { value: rustStrength };
+    shader.uniforms.uGrimeStrength = { value: grimeStrength };
+    shader.uniforms.uDampHeight = { value: dampHeight };
+    shader.uniforms.uRustMode = { value: modeId };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec3 vRustWorldPos;',
+      )
+      .replace(
+        '#include <project_vertex>',
+        `#include <project_vertex>
+        vec4 rustWp = vec4( transformed, 1.0 );
+        #ifdef USE_INSTANCING
+          rustWp = instanceMatrix * rustWp;
+        #endif
+        vRustWorldPos = ( modelMatrix * rustWp ).xyz;`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vRustWorldPos;
+        uniform float uRustSeed;
+        uniform float uRustScale;
+        uniform float uRustStrength;
+        uniform float uGrimeStrength;
+        uniform float uDampHeight;
+        uniform float uRustMode;
+
+        float rustHash3( vec3 p ) {
+          p = fract( p * 0.3183099 + vec3( 0.1, 0.2, 0.3 ) );
+          p *= 17.0;
+          return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) );
+        }
+
+        float rustNoise3( vec3 x ) {
+          vec3 i = floor( x );
+          vec3 f = fract( x );
+          f = f * f * ( 3.0 - 2.0 * f );
+          return mix(
+            mix(
+              mix( rustHash3( i + vec3( 0.0, 0.0, 0.0 ) ), rustHash3( i + vec3( 1.0, 0.0, 0.0 ) ), f.x ),
+              mix( rustHash3( i + vec3( 0.0, 1.0, 0.0 ) ), rustHash3( i + vec3( 1.0, 1.0, 0.0 ) ), f.x ),
+              f.y
+            ),
+            mix(
+              mix( rustHash3( i + vec3( 0.0, 0.0, 1.0 ) ), rustHash3( i + vec3( 1.0, 0.0, 1.0 ) ), f.x ),
+              mix( rustHash3( i + vec3( 0.0, 1.0, 1.0 ) ), rustHash3( i + vec3( 1.0, 1.0, 1.0 ) ), f.x ),
+              f.y
+            ),
+            f.z
+          );
+        }
+
+        float rustFbm3( vec3 p ) {
+          float value = 0.0;
+          float amp = 0.5;
+          for ( int i = 0; i < 4; i++ ) {
+            value += amp * rustNoise3( p );
+            p = p * 2.03 + vec3( 13.1, 7.7, 19.3 );
+            amp *= 0.5;
+          }
+          return value;
+        }`,
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        vec3 rustCoord = vRustWorldPos * uRustScale + vec3( uRustSeed, uRustSeed * 0.37, uRustSeed * 0.71 );
+        vec3 rustWarp = vec3(
+          rustNoise3( rustCoord * 0.75 + vec3( 4.1, 1.7, 9.2 ) ),
+          rustNoise3( rustCoord * 0.75 + vec3( 8.3, 6.4, 2.8 ) ),
+          rustNoise3( rustCoord * 0.75 + vec3( 2.5, 11.9, 5.3 ) )
+        ) - 0.5;
+        vec3 rustP = rustCoord + rustWarp * 0.76;
+
+        float rustMacro = smoothstep( 0.28, 0.58, rustFbm3( rustP ) );
+        float rustDetail = smoothstep( 0.24, 0.66, rustFbm3( rustP * 3.1 + vec3( 17.3, 9.1, 5.4 ) ) );
+        float rustCombined = rustMacro * ( 0.62 + 0.58 * rustDetail );
+
+        if ( uRustMode > 0.5 && uRustMode < 1.5 ) {
+          float rustDrips = smoothstep( 0.50, 0.80, rustFbm3( vec3( rustP.x * 1.65, rustP.y * 0.22, rustP.z * 1.65 ) + vec3( 3.7, 0.0, 12.4 ) ) );
+          float rustDamp = ( 1.0 - smoothstep( 0.0, uDampHeight, vRustWorldPos.y ) ) * 0.45;
+          rustCombined = max( rustCombined, rustDrips * 0.72 ) + rustDamp * ( 0.4 + 0.6 * rustDetail );
+        }
+
+        float macroRustMask = clamp( rustCombined * uRustStrength, 0.0, 0.97 );
+        float deepRustMask = smoothstep( 0.36, 0.74, rustCombined ) * macroRustMask;
+        float macroGrimeMask = clamp( smoothstep( 0.42, 0.64, rustFbm3( rustP * 0.85 + vec3( 29.4, 3.2, 11.8 ) ) ) * uGrimeStrength, 0.0, 0.95 );
+
+        float baseLuma = clamp( dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) * 3.2, 0.55, 1.45 );
+        vec3 rustOxideColor = vec3( 0.135, 0.034, 0.009 ) * baseLuma;
+        vec3 rustDeepColor = vec3( 0.042, 0.012, 0.004 ) * baseLuma;
+        vec3 rustGrimeColor = vec3( 0.007, 0.006, 0.006 ) * baseLuma;
+
+        diffuseColor.rgb = mix( diffuseColor.rgb, rustOxideColor, macroRustMask * 0.94 );
+        diffuseColor.rgb = mix( diffuseColor.rgb, rustDeepColor, deepRustMask * 0.82 );
+        diffuseColor.rgb = mix( diffuseColor.rgb, rustGrimeColor, macroGrimeMask * 0.82 );`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix( roughnessFactor, 0.90, macroRustMask * 0.88 );
+        roughnessFactor = mix( roughnessFactor, 0.22, macroGrimeMask * 0.78 );`,
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        `#include <metalnessmap_fragment>
+        metalnessFactor = mix( metalnessFactor, 0.14, macroRustMask * 0.82 );`,
+      );
+  };
+  material.needsUpdate = true;
+  return material;
+}
+
+function jsFract(v) {
+  return v - Math.floor(v);
+}
+
+function jsSmoothstep(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function rustHash3Js(x, y, z) {
+  const px = jsFract(x * 0.3183099 + 0.1) * 17.0;
+  const py = jsFract(y * 0.3183099 + 0.2) * 17.0;
+  const pz = jsFract(z * 0.3183099 + 0.3) * 17.0;
+  return jsFract(px * py * pz * (px + py + pz));
+}
+
+function rustNoise3Js(x, y, z) {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  let fx = x - ix;
+  let fy = y - iy;
+  let fz = z - iz;
+  fx = fx * fx * (3.0 - 2.0 * fx);
+  fy = fy * fy * (3.0 - 2.0 * fy);
+  fz = fz * fz * (3.0 - 2.0 * fz);
+
+  const n000 = rustHash3Js(ix, iy, iz);
+  const n100 = rustHash3Js(ix + 1, iy, iz);
+  const n010 = rustHash3Js(ix, iy + 1, iz);
+  const n110 = rustHash3Js(ix + 1, iy + 1, iz);
+  const n001 = rustHash3Js(ix, iy, iz + 1);
+  const n101 = rustHash3Js(ix + 1, iy, iz + 1);
+  const n011 = rustHash3Js(ix, iy + 1, iz + 1);
+  const n111 = rustHash3Js(ix + 1, iy + 1, iz + 1);
+
+  const nx00 = n000 + (n100 - n000) * fx;
+  const nx10 = n010 + (n110 - n010) * fx;
+  const nx01 = n001 + (n101 - n001) * fx;
+  const nx11 = n011 + (n111 - n011) * fx;
+
+  const nxy0 = nx00 + (nx10 - nx00) * fy;
+  const nxy1 = nx01 + (nx11 - nx01) * fy;
+  return nxy0 + (nxy1 - nxy0) * fz;
+}
+
+function rustFbm3Js(x, y, z) {
+  let value = 0.0;
+  let amp = 0.5;
+  let px = x;
+  let py = y;
+  let pz = z;
+  for (let i = 0; i < 4; i += 1) {
+    value += amp * rustNoise3Js(px, py, pz);
+    px = px * 2.03 + 13.1;
+    py = py * 2.03 + 7.7;
+    pz = pz * 2.03 + 19.3;
+    amp *= 0.5;
+  }
+  return value;
+}
+
+/**
+ * 与 applyWorldSpaceRust 片元着色器 1:1 对应的 CPU 端地板油污采样函数 (y = 0)，
+ * 返回 [0, 0.95] 范围内的油污浓度。
+ */
+export function sampleWorldSpaceOil(x, z, {
+  seed = 0,
+  rustScale = 0.4,
+  grimeStrength = 0.95,
+} = {}) {
+  const cx = x * rustScale + seed;
+  const cy = seed * 0.37;
+  const cz = z * rustScale + seed * 0.71;
+
+  const wx = rustNoise3Js(cx * 0.75 + 4.1, cy * 0.75 + 1.7, cz * 0.75 + 9.2) - 0.5;
+  const wy = rustNoise3Js(cx * 0.75 + 8.3, cy * 0.75 + 6.4, cz * 0.75 + 2.8) - 0.5;
+  const wz = rustNoise3Js(cx * 0.75 + 2.5, cy * 0.75 + 11.9, cz * 0.75 + 5.3) - 0.5;
+
+  const px = cx + wx * 0.76;
+  const py = cy + wy * 0.76;
+  const pz = cz + wz * 0.76;
+
+  const grimeNoise = rustFbm3Js(px * 0.85 + 29.4, py * 0.85 + 3.2, pz * 0.85 + 11.8);
+  return Math.max(0, Math.min(0.95, jsSmoothstep(0.42, 0.64, grimeNoise) * grimeStrength));
 }

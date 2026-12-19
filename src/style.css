@@ -93,6 +93,15 @@ body {
   pointer-events: none;
 }
 
+.low-power-blackout {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: #000;
+  opacity: var(--power-blackout, 0);
+  pointer-events: none;
+}
+
 .power-surge-overlay {
   position: absolute;
   inset: 0;
@@ -238,7 +247,7 @@ body {
 .scene-fade {
   position: absolute;
   inset: 0;
-  z-index: 5;
+  z-index: 7;
   display: grid;
   place-items: center;
   background: #000;
@@ -485,14 +494,98 @@ body {
   80% { transform: translateX(4px); }
 }
 
+.free-cam-hud {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  z-index: 4;
+  transform: translateX(-50%);
+  pointer-events: none;
+  filter: grayscale(var(--power-grayscale, 0)) blur(var(--power-blur, 0px));
+}
+
+.free-cam-hud[hidden],
+.free-cam-charge[hidden],
+.free-cam-banner[hidden] {
+  display: none;
+}
+
+.free-cam-charge {
+  display: grid;
+  gap: 6px;
+  min-width: 220px;
+  padding: 9px 14px 10px;
+  background: rgb(14 21 28 / 72%);
+  border: 1px solid rgb(150 205 235 / 42%);
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+  backdrop-filter: blur(8px);
+}
+
+.free-cam-charge__label {
+  color: rgb(210 236 250 / 90%);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-align: center;
+}
+
+.free-cam-charge__bar {
+  height: 5px;
+  padding: 1px;
+  background: rgb(6 10 14 / 82%);
+  border: 1px solid rgb(135 190 220 / 35%);
+}
+
+.free-cam-charge__fill {
+  height: 100%;
+  width: 100%;
+  transform: scaleX(0);
+  transform-origin: left center;
+  background: linear-gradient(90deg, #3ac7e8 0%, #8ef6ff 100%);
+  box-shadow: 0 0 8px rgb(126 232 250 / 65%);
+}
+
+.free-cam-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: rgb(14 21 28 / 72%);
+  border: 1px solid rgb(126 232 250 / 55%);
+  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+  backdrop-filter: blur(8px);
+  box-shadow: inset 0 0 18px rgb(110 215 245 / 12%);
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.free-cam-banner__badge {
+  padding: 2px 8px;
+  background: rgb(255 182 72 / 18%);
+  border: 1px solid rgb(255 196 96 / 68%);
+  clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px);
+  color: #ffd080;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.free-cam-banner__hint {
+  color: rgb(212 232 245 / 88%);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
 .door-prompt {
   position: absolute;
   z-index: 1;
   display: grid;
   place-items: center;
-  width: 52px;
-  height: 52px;
-  color: #f3faff;
+  width: 60px;
+  height: 60px;
+  overflow: visible;
+  color: #e2f8ff;
   transform: translate(-50%, -50%) scale(var(--prompt-scale, 1));
   filter: grayscale(var(--power-grayscale, 0)) blur(var(--power-blur, 0px));
   transition: transform 90ms linear;
@@ -505,41 +598,88 @@ body {
   width: 100%;
   height: 100%;
   overflow: visible;
-  filter: drop-shadow(0 3px 6px rgb(0 0 0 / 45%));
+  filter: drop-shadow(0 4px 10px rgb(0 0 0 / 55%));
+}
+
+.door-prompt__ticks {
+  fill: none;
+  stroke: rgb(126 232 250 / 68%);
+  stroke-width: 1.5px;
+  stroke-linecap: butt;
+  stroke-linejoin: miter;
+  vector-effect: non-scaling-stroke;
 }
 
 .door-prompt__track,
 .door-prompt__progress {
-  fill: rgb(22 31 39 / 90%);
-  stroke-width: 5px;
+  stroke-linejoin: miter;
+  stroke-linecap: butt;
   vector-effect: non-scaling-stroke;
 }
 
 .door-prompt__track {
-  stroke: rgb(248 252 255 / 96%);
+  fill: rgb(14 21 28 / 72%);
+  stroke: rgb(155 215 240 / 78%);
+  stroke-width: 2px;
+}
+
+.door-prompt__inner {
+  fill: none;
+  stroke: rgb(175 220 245 / 26%);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
 }
 
 .door-prompt__progress {
   fill: none;
-  stroke: #57e39b;
+  stroke: #7ee8fa;
+  stroke-width: 3px;
   visibility: hidden;
   stroke-dasharray: var(--hold-progress, 0) 100;
-  stroke-linecap: round;
+  filter: drop-shadow(0 0 5px rgb(126 232 250 / 85%));
   transition: stroke-dasharray 35ms linear;
+}
+
+.door-prompt--holding .door-prompt__track {
+  fill: rgb(20 42 54 / 82%);
+  stroke: rgb(140 245 255 / 95%);
 }
 
 .door-prompt--holding .door-prompt__progress {
   visibility: visible;
 }
 
+.door-prompt--holding .door-prompt__key {
+  color: #ffffff;
+  text-shadow: 0 0 12px rgb(126 232 250 / 90%);
+}
+
 .door-prompt--out-of-reach {
-  opacity: 0.55;
-  filter: grayscale(1);
+  opacity: 0.48;
 }
 
 .door-prompt--out-of-reach .door-prompt__track {
-  fill: #777;
-  stroke: #aaa;
+  fill: rgb(16 22 28 / 55%);
+  stroke: rgb(155 175 190 / 42%);
+}
+
+.door-prompt--out-of-reach .door-prompt__ticks {
+  stroke: rgb(155 175 190 / 28%);
+}
+
+.door-prompt--out-of-reach .door-prompt__inner {
+  stroke: rgb(155 175 190 / 16%);
+}
+
+.door-prompt--out-of-reach .door-prompt__key {
+  color: #a9bac8;
+  text-shadow: none;
+}
+
+.door-prompt--out-of-reach .door-prompt__tag {
+  color: #93a6b6;
+  border-color: rgb(150 170 185 / 28%);
+  background: rgb(14 20 26 / 58%);
 }
 
 .door-prompt__key {
@@ -549,8 +689,29 @@ body {
   place-items: center;
   width: 100%;
   height: 100%;
-  font-size: 23px;
-  font-weight: 650;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #e2f8ff;
+  text-shadow: 0 0 8px rgb(126 232 250 / 45%);
+}
+
+.door-prompt__tag {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  background: rgb(14 21 28 / 74%);
+  border: 1px solid rgb(130 200 230 / 42%);
+  clip-path: polygon(5px 0, 100% 0, 100% calc(100% - 5px), calc(100% - 5px) 100%, 0 100%, 0 5px);
+  color: #8eeeff;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
 }
 
 .door-prompt[hidden] {
@@ -566,7 +727,7 @@ body {
 .death-screen {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 6;
   display: grid;
   place-items: center;
   padding: 24px;
@@ -666,7 +827,7 @@ body {
 
 .hud {
   position: absolute;
-  z-index: 2;
+  z-index: 6;
   top: 24px;
   left: 24px;
   right: 24px;

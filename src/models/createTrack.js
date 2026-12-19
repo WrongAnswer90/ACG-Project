@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createRobotPbrMaterial, createBoxGeometryWithWorldUV, applyTriplanarUV, createSocketRivetGeometry } from './createPbrMaterial.js';
+import { applyTrackOilShader } from '../systems/createOilTrackSystem.js';
 
 const TRACK_WIDTH = 0.8;
 const PLATE_THICKNESS = 0.115;
@@ -564,6 +565,13 @@ export function createTrack() {
     shoe: createRobotPbrMaterial('trackShoe'),
     pad: createRobotPbrMaterial('trackPad'),
   };
+  // 履带专属油污浓度 uniform（0 = 干净，1 = 满油湿亮）
+  const oilUniform = { value: 0 };
+  applyTrackOilShader(materials.shoe, oilUniform, 1.0);
+  applyTrackOilShader(materials.hub, oilUniform, 0.75);
+  for (const key of ['rubber', 'steel', 'gear', 'gear2', 'gear3', 'gear4']) {
+    applyTrackOilShader(materials[key], oilUniform, 0.55);
+  }
   const wheels = baseWheels.map((wheel) => ({
     center: wheel.center.clone(),
     radius: wheel.radius,
@@ -616,6 +624,7 @@ export function createTrack() {
   blurMaterial.transparent = true;
   blurMaterial.opacity = 0;
   blurMaterial.depthWrite = false;
+  applyTrackOilShader(blurMaterial, oilUniform, 1.0);
   const blurPlates = new THREE.InstancedMesh(
     plates.geometry,
     blurMaterial,
@@ -744,6 +753,12 @@ export function createTrack() {
     group,
     colliderVertices: new Float32Array(colliderVertices),
     mountPoint: new THREE.Vector3(0, wheels[2].center.y, -wheels[2].center.x),
+    setOilAmount(amount) {
+      oilUniform.value = THREE.MathUtils.clamp(amount, 0, 1);
+    },
+    getOilAmount() {
+      return oilUniform.value;
+    },
     update(travelDistance) {
       offset = THREE.MathUtils.euclideanModulo(offset - travelDistance, path.length);
       totalTravel += travelDistance;

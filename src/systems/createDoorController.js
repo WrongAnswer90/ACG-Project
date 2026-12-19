@@ -16,6 +16,36 @@ export function createDoorController(room, physics) {
   const doorVelocity = new THREE.Vector3();
   const doors = (room.doors ?? []).map((definition) => {
     definition.pivot.updateWorldMatrix(true, false);
+    if (definition.doubleLeaf) {
+      const leafEntries = definition.leaves.map((leafDef) => {
+        leafDef.mesh.updateWorldMatrix(true, false);
+        leafDef.mesh.getWorldPosition(position);
+        leafDef.mesh.getWorldQuaternion(rotation);
+        const body = physics.world.createRigidBody(
+          RAPIER.RigidBodyDesc.kinematicPositionBased()
+            .setTranslation(position.x, position.y, position.z)
+            .setRotation({ x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w }),
+        );
+        const collider = physics.world.createCollider(
+          RAPIER.ColliderDesc.cuboid(definition.leafWidth / 2, definition.height / 2, definition.thickness / 2)
+            .setFriction(0.5),
+          body,
+        );
+        return { ...leafDef, body, collider };
+      });
+      return {
+        ...definition,
+        leafEntries,
+        body: leafEntries[0].body,
+        collider: leafEntries[0].collider,
+        colliders: leafEntries.map(entry => entry.collider),
+        slide: 0,
+        targetSlide: 0,
+        paused: false,
+        motionStart: 0,
+        motionTime: 0,
+      };
+    }
     definition.leaf.updateWorldMatrix(true, false);
     definition.leaf.getWorldPosition(position);
     const body = physics.world.createRigidBody(
@@ -27,13 +57,24 @@ export function createDoorController(room, physics) {
       body,
     );
     return {
-      ...definition, body, collider, slide: 0, targetSlide: 0, paused: false,
-      motionStart: 0, motionTime: 0,
+      ...definition,
+      body,
+      collider,
+      colliders: [collider],
+      slide: 0,
+      targetSlide: 0,
+      paused: false,
+      motionStart: 0,
+      motionTime: 0,
     };
   });
 
   function playerDoorFacing(door, playerPosition) {
-    const face = playerPosition.x >= door.pivot.position.x ? 1 : -1;
+    const face = door.singleFace ?? (
+      (door.normalAxis === 'z'
+        ? playerPosition.z >= door.pivot.position.z
+        : playerPosition.x >= door.pivot.position.x) ? 1 : -1
+    );
     const button = door.buttons.find(item => item.face === face);
     if (!button) return { distance: Infinity, facing: -1 };
     button.object.getWorldPosition(position);
@@ -47,13 +88,21 @@ export function createDoorController(room, physics) {
     return { distance, facing: playerForward.dot(doorDirection) };
   }
 
+  function getLinkedDoors(door) {
+    return door.linkGroup ? doors.filter((item) => item.linkGroup === door.linkGroup) : [door];
+  }
+
+  function isGroupBusy(door) {
+    return getLinkedDoors(door).some((item) => item.paused || item.slide !== item.targetSlide);
+  }
+
   function findAvailableDoor(requireFacing = true) {
     const translation = physics.playerBody.translation();
     const playerPosition = new THREE.Vector3(translation.x, translation.y, translation.z);
     let nearest = null;
     let nearestDistance = INTERACTION_DISTANCE;
     for (const door of doors) {
-      if (door.paused || door.slide !== door.targetSlide) {
+      if (isGroupBusy(door)) {
         continue;
       }
       const { distance, facing } = playerDoorFacing(door, playerPosition);
@@ -65,13 +114,46 @@ export function createDoorController(room, physics) {
     return nearest;
   }
 
+  function updateDoorStatusLights(door) {
+    if (!door.statusLights) return;
+    const moving = door.paused || door.slide !== door.targetSlide;
+    const isOpen = !moving && door.slide > 0.05;
+    if (door.statusLights.closed) {
+      door.statusLights.closed.emissiveIntensity = (!moving && !isOpen) ? 2.1 : 0.1;
+    }
+    if (door.statusLights.moving) {
+      door.statusLights.moving.emissiveIntensity = moving ? 2.1 : 0.1;
+    }
+    if (door.statusLights.open) {
+      door.statusLights.open.emissiveIntensity = isOpen ? 2.1 : 0.1;
+    }
+  }
+
   function syncDoorBody(door) {
+    if (door.doubleLeaf) {
+      for (const entry of door.leafEntries) {
+        entry.mesh.position.x = entry.baseX + entry.side * door.slide;
+      }
+      if (door.wheel) {
+        door.wheel.rotation.z = door.slide * 2.4;
+      }
+      door.pivot.updateWorldMatrix(true, true);
+      for (const entry of door.leafEntries) {
+        entry.mesh.getWorldPosition(position);
+        entry.mesh.getWorldQuaternion(rotation);
+        entry.body.setNextKinematicTranslation(position);
+        entry.body.setNextKinematicRotation(rotation);
+      }
+      updateDoorStatusLights(door);
+      return;
+    }
     door.leaf.position.z = door.width / 2 + door.slide * door.slideDirection;
     door.pivot.updateWorldMatrix(true, true);
     door.leaf.getWorldPosition(position);
     door.pivot.getWorldQuaternion(rotation);
     door.body.setNextKinematicTranslation(position);
     door.body.setNextKinematicRotation(rotation);
+    updateDoorStatusLights(door);
   }
 
   return {
@@ -79,16 +161,18 @@ export function createDoorController(room, physics) {
     getAvailableDoor: findAvailableDoor,
     getNearbyDoor: () => findAvailableDoor(false),
     interact(door = findAvailableDoor()) {
-      if (!door || !doors.includes(door) || door.paused || door.slide !== door.targetSlide) {
+      if (!door || !doors.includes(door) || isGroupBusy(door)) {
         return false;
       }
-      if (door.targetSlide === 0) {
-        door.targetSlide = door.width - DOOR_OPEN_TRAVEL;
-      } else {
-        door.targetSlide = 0;
+      const opening = door.targetSlide === 0;
+      for (const targetDoor of getLinkedDoors(door)) {
+        const maxSlide = targetDoor.doubleLeaf
+          ? (targetDoor.leafWidth - DOOR_OPEN_TRAVEL)
+          : (targetDoor.width - DOOR_OPEN_TRAVEL);
+        targetDoor.targetSlide = opening ? maxSlide : 0;
+        targetDoor.motionStart = targetDoor.slide;
+        targetDoor.motionTime = 0;
       }
-      door.motionStart = door.slide;
-      door.motionTime = 0;
       return true;
     },
     update(deltaTime) {
@@ -96,12 +180,14 @@ export function createDoorController(room, physics) {
         return;
       }
       for (const door of doors) {
+        const maxSlide = door.doubleLeaf ? (door.leafWidth - DOOR_OPEN_TRAVEL) : (door.width - DOOR_OPEN_TRAVEL);
         if (door.paused || door.slide !== door.targetSlide) {
-          const touching = physics.playerColliders.some(collider =>
-            door.collider.contactCollider(collider, CONTACT_CLEARANCE) !== null);
+          const touching = door.colliders.some(doorCol =>
+            physics.playerColliders.some(collider =>
+              doorCol.contactCollider(collider, CONTACT_CLEARANCE) !== null));
           if (touching) {
             door.paused = true;
-            door.targetSlide = door.width - DOOR_OPEN_TRAVEL;
+            door.targetSlide = maxSlide;
             syncDoorBody(door);
             continue;
           }
@@ -113,7 +199,8 @@ export function createDoorController(room, physics) {
         }
         const distance = Math.abs(door.targetSlide - door.motionStart);
         // 三次速度曲线的平均速度是最大速度的四分之一。
-        const duration = distance * 4 / SLIDE_SPEED;
+        const speed = door.slideSpeed ?? SLIDE_SPEED;
+        const duration = distance * 4 / speed;
         door.motionTime = Math.min(door.motionTime + deltaTime, duration);
         const progress = duration > 0 ? door.motionTime / duration : 1;
         // 对 v(t) = C * min(t, 2 - t)^3 积分，得到归一化位移。
@@ -122,18 +209,36 @@ export function createDoorController(room, physics) {
         const change = THREE.MathUtils.lerp(door.motionStart, door.targetSlide, eased) - door.slide;
         let travelFraction = 1;
         if (change !== 0) {
-          doorVelocity.set(0, 0, change * door.slideDirection / deltaTime)
-            .applyQuaternion(door.body.rotation());
-          // 扫过这一物理步的完整路径，避免门板越过较薄的机器人碰撞体。
-          for (const collider of physics.playerColliders) {
-            const hit = door.collider.castCollider(
-              doorVelocity, collider, physics.playerBody.linvel(),
-              CONTACT_CLEARANCE, deltaTime, true,
-            );
-            if (hit) {
-              travelFraction = Math.min(travelFraction, hit.time_of_impact / deltaTime);
-              door.paused = true;
-              door.targetSlide = door.width - DOOR_OPEN_TRAVEL;
+          if (door.doubleLeaf) {
+            for (const entry of door.leafEntries) {
+              doorVelocity.set(change * entry.side / deltaTime, 0, 0)
+                .applyQuaternion(entry.body.rotation());
+              for (const collider of physics.playerColliders) {
+                const hit = entry.collider.castCollider(
+                  doorVelocity, collider, physics.playerBody.linvel(),
+                  CONTACT_CLEARANCE, deltaTime, true,
+                );
+                if (hit) {
+                  travelFraction = Math.min(travelFraction, hit.time_of_impact / deltaTime);
+                  door.paused = true;
+                  door.targetSlide = maxSlide;
+                }
+              }
+            }
+          } else {
+            doorVelocity.set(0, 0, change * door.slideDirection / deltaTime)
+              .applyQuaternion(door.body.rotation());
+            // 扫过这一物理步的完整路径，避免门板越过较薄的机器人碰撞体。
+            for (const collider of physics.playerColliders) {
+              const hit = door.collider.castCollider(
+                doorVelocity, collider, physics.playerBody.linvel(),
+                CONTACT_CLEARANCE, deltaTime, true,
+              );
+              if (hit) {
+                travelFraction = Math.min(travelFraction, hit.time_of_impact / deltaTime);
+                door.paused = true;
+                door.targetSlide = maxSlide;
+              }
             }
           }
         }

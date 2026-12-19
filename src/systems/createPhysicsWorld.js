@@ -82,6 +82,37 @@ export async function createPhysicsWorld(room, player) {
     };
   }
 
+  const dynamicProps = [];
+  const propQuat = new THREE.Quaternion();
+  const propOffset = new THREE.Vector3();
+  for (const prop of room.dynamicProps ?? []) {
+    if (!prop.halfExtents) continue;
+    const pos = prop.object.position;
+    const q = prop.object.quaternion;
+    const centerOffsetY = prop.centerOffsetY ?? prop.halfExtents[1];
+    const [hx, hy, hz] = prop.halfExtents;
+    const volume = Math.max(1e-4, 8 * hx * hy * hz);
+    const density = (prop.mass ?? 4.5) / volume;
+    const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
+      .setTranslation(pos.x, pos.y + centerOffsetY, pos.z)
+      .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
+      .setLinearDamping(prop.linearDamping ?? 2.6)
+      .setAngularDamping(prop.angularDamping ?? 3.6)
+      .setCcdEnabled(true);
+    if (prop.lockTilt) {
+      bodyDesc.enabledRotations(false, true, false);
+    }
+    const body = world.createRigidBody(bodyDesc);
+    world.createCollider(
+      RAPIER.ColliderDesc.cuboid(hx, hy, hz)
+        .setDensity(density)
+        .setFriction(prop.friction ?? 0.45)
+        .setRestitution(0.05),
+      body,
+    );
+    dynamicProps.push({ prop, body, centerOffsetY });
+  }
+
   const playerBody = world.createRigidBody(
     RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(player.position.x, player.position.y, player.position.z)
@@ -192,6 +223,18 @@ export async function createPhysicsWorld(room, player) {
       const r = item.body.rotation();
       item.pickup.object.position.set(t.x, t.y, t.z);
       item.pickup.object.quaternion.set(r.x, r.y, r.z, r.w);
+    }
+    for (const item of dynamicProps) {
+      const t = item.body.translation();
+      const r = item.body.rotation();
+      propQuat.set(r.x, r.y, r.z, r.w);
+      propOffset.set(0, item.centerOffsetY, 0).applyQuaternion(propQuat);
+      item.prop.object.quaternion.copy(propQuat);
+      item.prop.object.position.set(
+        t.x - propOffset.x,
+        t.y - propOffset.y,
+        t.z - propOffset.z,
+      );
     }
     world.propagateModifiedBodyPositionsToColliders();
   }

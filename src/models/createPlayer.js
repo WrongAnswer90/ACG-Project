@@ -97,6 +97,11 @@ export function createPlayer() {
 
   const leftTrack = createTrack();
   const rightTrack = createTrack();
+  player.userData.trackHalfSpacing = TRACK_HALF_SPACING;
+  player.userData.setTrackOil = (leftOil, rightOil) => {
+    leftTrack.setOilAmount(leftOil);
+    rightTrack.setOilAmount(rightOil);
+  };
   // 车身绕上轮轴心轻微俯仰，头和手随身体整体运动。
   bodyMotion.position.set(
     0,
@@ -154,6 +159,10 @@ export function createPlayer() {
   let bodyLowerFactor = 0;
   let impactRecoil = 0;
   let impactRecoilVel = 0;
+  let wakePose = null;
+  player.userData.setWakePose = (pose) => {
+    wakePose = pose || null;
+  };
   player.userData.triggerBodyImpact = (strength = 1, dirSign = 1) => {
     const s = THREE.MathUtils.clamp(strength, 0, 1) * dirSign;
     impactRecoilVel += -s * 1.4;
@@ -223,17 +232,24 @@ export function createPlayer() {
     impactRecoil = THREE.MathUtils.clamp((impactRecoil + impactStep) * impactDecay, -0.22, 0.22);
     impactRecoilVel = (impactRecoilVel - impactFreq * impactStep) * impactDecay;
 
+    const wakeLower = wakePose?.bodyLower ?? 0;
+    const wakeBodyPitch = wakePose?.bodyPitch ?? 0;
+    const wakeShiver = wakePose?.shiver ?? 0;
+
     bodyMotion.position.x = 0;
     bodyMotion.position.y = -PLAYER_HALF_HEIGHT - 0.015 * TRACK_SCALE
       + leftTrack.mountPoint.y * TRACK_SCALE
       + bodyLowerOffset
+      + wakeLower
       + vibrationStrength * bodyMotionSettings.verticalVibration * Math.sin(motionTime * 67);
     bodyMotion.position.z = leftTrack.mountPoint.z * TRACK_SCALE + bodyShiftZ + impactRecoil * 0.24;
     bodyMotion.rotation.x = bodyMotionSettings.restLeanAngle * (1 - bodyLowerFactor)
+      + wakeBodyPitch
       + vibrationStrength * bodyMotionSettings.pitchVibration * Math.sin(motionTime * 59)
       + impactRecoil * 0.85;
-    bodyMotion.rotation.z = vibrationStrength * bodyMotionSettings.rollVibration * Math.sin(motionTime * 73 + 0.8);
-    articulation.updateMotion(motionTime, vibrationStrength, driveHeadYaw);
+    bodyMotion.rotation.z = vibrationStrength * bodyMotionSettings.rollVibration * Math.sin(motionTime * 73 + 0.8)
+      + wakeShiver * 0.45;
+    articulation.updateMotion(motionTime, vibrationStrength, driveHeadYaw, wakePose);
     bodyAssembly.updateMotion(motionTime, vibrationStrength, deltaTime);
   };
 

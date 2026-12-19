@@ -28,7 +28,7 @@ export function createDoorInteraction(player, physics, doorController) {
 
   function stop() {
     if (!action) return;
-    action.button.cap.position.x = action.capRest;
+    action.button.cap.position[action.pressAxis] = action.capRest;
     const velocity = physics.playerBody.linvel();
     const angular = physics.playerBody.angvel();
     physics.playerBody.setLinvel({ x: 0, y: velocity.y, z: 0 }, true);
@@ -51,8 +51,10 @@ export function createDoorInteraction(player, physics, doorController) {
     const side = button.hand === 'left' ? -1 : 1;
     const targetYaw = facingYaw + side * Math.asin(Math.min(shoulderOffset / Math.max(distance, 0.001), 1));
     const angle = Math.atan2(Math.sin(targetYaw - yaw), Math.cos(targetYaw - yaw));
-    action = { door, button, face, targetYaw, turnAngle: Math.abs(angle), phase: 'turn', timer: 0,
-      capRest: button.cap.position.x };
+    const pressAxis = button.pressAxis ?? 'x';
+    const pressSign = button.pressSign ?? face;
+    action = { door, button, face, pressSign, targetYaw, turnAngle: Math.abs(angle), phase: 'turn', timer: 0,
+      pressAxis, capRest: button.cap.position[pressAxis] };
   }
 
   function update(deltaTime) {
@@ -99,11 +101,11 @@ export function createDoorInteraction(player, physics, doorController) {
     } else if (action.phase === 'button') {
       action.timer += deltaTime;
       const progress = Math.min(action.timer / BUTTON_PRESS_TIME, 1);
-      action.button.cap.position.x = action.capRest - action.face * BUTTON_PRESS_DEPTH * progress;
+      action.button.cap.position[action.pressAxis] = action.capRest - action.pressSign * BUTTON_PRESS_DEPTH * progress;
       if (progress >= 1) action.phase = 'return';
     } else if (action.phase === 'return') {
       action.timer = Math.max(0, action.timer - deltaTime);
-      action.button.cap.position.x = action.capRest - action.face * BUTTON_PRESS_DEPTH * action.timer / BUTTON_PRESS_TIME;
+      action.button.cap.position[action.pressAxis] = action.capRest - action.pressSign * BUTTON_PRESS_DEPTH * action.timer / BUTTON_PRESS_TIME;
     }
     body.setLinvel({ x: speedX, y: velocity.y, z: speedZ }, true);
     body.setAngvel({ x: angular.x, y: turn, z: angular.z }, true);

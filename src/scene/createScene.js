@@ -1,9 +1,18 @@
 import * as THREE from 'three';
 
-export function createScene({ outdoorLighting = true } = {}) {
+export function createScene({
+  outdoorLighting = true,
+  showGrid = true,
+  showDefaultGround = true,
+  indoorAmbientIntensity = 0.95,
+  backgroundColor = 0x202a35,
+  fogColor = 0x202a35,
+  fogNear = 18,
+  fogFar = 60,
+} = {}) {
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x202a35);
-  scene.fog = new THREE.Fog(0x202a35, 18, 60);
+  scene.background = new THREE.Color(backgroundColor);
+  scene.fog = new THREE.Fog(fogColor, fogNear, fogFar);
 
   if (outdoorLighting) {
     const ambientLight = new THREE.HemisphereLight(0xdcefff, 0x54504b, 2);
@@ -27,21 +36,24 @@ export function createScene({ outdoorLighting = true } = {}) {
     scene.add(sun);
   } else {
     // 正式场景的室内环境光强度。
-    const indoorAmbientIntensity = 0.95;
     scene.add(new THREE.AmbientLight(0xffffff, indoorAmbientIntensity));
   }
 
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(60, 60),
-    new THREE.MeshStandardMaterial({ color: 0x626a72, roughness: 0.9 }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  ground.receiveShadow = true;
-  scene.add(ground);
+  if (showDefaultGround) {
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(60, 60),
+      new THREE.MeshStandardMaterial({ color: 0x626a72, roughness: 0.9 }),
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    scene.add(ground);
+  }
 
-  const grid = new THREE.GridHelper(28, 28, 0x909aa4, 0x77818b);
-  grid.position.y = 0.005;
-  scene.add(grid);
+  if (showGrid) {
+    const grid = new THREE.GridHelper(28, 28, 0x909aa4, 0x77818b);
+    grid.position.y = 0.005;
+    scene.add(grid);
+  }
 
   return scene;
 }
