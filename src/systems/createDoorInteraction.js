@@ -54,6 +54,7 @@ export function createDoorInteraction(player, physics, doorController) {
     const pressAxis = button.pressAxis ?? 'x';
     const pressSign = button.pressSign ?? face;
     action = { door, button, face, pressSign, targetYaw, turnAngle: Math.abs(angle), phase: 'turn', timer: 0,
+      moveStallTimer: 0, lastMoveDist: Infinity, pressTimer: 0,
       pressAxis, capRest: button.cap.position[pressAxis] };
   }
 
@@ -87,17 +88,31 @@ export function createDoorInteraction(player, physics, doorController) {
       const distance = Math.hypot(dx, dz);
       if (distance <= BUTTON_DISTANCE + DISTANCE_TOLERANCE) {
         action.phase = 'press';
+        action.pressTimer = 0;
       } else {
-        const forwardX = -Math.sin(yaw);
-        const forwardZ = -Math.cos(yaw);
-        const forwardDistance = dx * forwardX + dz * forwardZ;
-        const lateralDistance = dx * forwardZ - dz * forwardX;
-        const remaining = forwardDistance - Math.sqrt(Math.max(0,
-          BUTTON_DISTANCE * BUTTON_DISTANCE - lateralDistance * lateralDistance));
-        const speed = Math.min(MOVE_SPEED, Math.max(0, remaining) / deltaTime);
-        speedX = forwardX * speed;
-        speedZ = forwardZ * speed;
+        if (action.lastMoveDist - distance < 0.004) {
+          action.moveStallTimer += deltaTime;
+        } else {
+          action.moveStallTimer = 0;
+        }
+        action.lastMoveDist = distance;
+        if (action.moveStallTimer >= 0.45) {
+          action.phase = 'press';
+          action.pressTimer = 0;
+        } else {
+          const forwardX = -Math.sin(yaw);
+          const forwardZ = -Math.cos(yaw);
+          const forwardDistance = dx * forwardX + dz * forwardZ;
+          const lateralDistance = dx * forwardZ - dz * forwardX;
+          const remaining = forwardDistance - Math.sqrt(Math.max(0,
+            BUTTON_DISTANCE * BUTTON_DISTANCE - lateralDistance * lateralDistance));
+          const speed = Math.min(MOVE_SPEED, Math.max(0, remaining) / deltaTime);
+          speedX = forwardX * speed;
+          speedZ = forwardZ * speed;
+        }
       }
+    } else if (action.phase === 'press') {
+      action.pressTimer += deltaTime;
     } else if (action.phase === 'button') {
       action.timer += deltaTime;
       const progress = Math.min(action.timer / BUTTON_PRESS_TIME, 1);
@@ -121,15 +136,22 @@ export function createDoorInteraction(player, physics, doorController) {
     player.updateWorldMatrix(true, true);
     action.button.cap.updateWorldMatrix(true, false);
     buttonBox.setFromObject(action.button.cap);
+    let reached = false;
     for (const finger of [-1, 1]) {
       const tip = player.getObjectByName(`${action.button.hand}-finger-${finger}-tip`);
       fingerBox.setFromObject(tip).expandByScalar(CONTACT_TOLERANCE);
       if (fingerBox.intersectsBox(buttonBox)) {
-        doorController.interact(action.door);
-        action.phase = 'button';
-        action.timer = 0;
+        reached = true;
         break;
       }
+    }
+    if (!reached && (player.userData.isButtonPressAtMaxReach?.() || action.pressTimer >= 0.75)) {
+      reached = true;
+    }
+    if (reached) {
+      doorController.interact(action.door);
+      action.phase = 'button';
+      action.timer = 0;
     }
   }
 

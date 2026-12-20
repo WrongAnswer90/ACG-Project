@@ -1,7 +1,11 @@
 const OPEN_DISTANCE = 0.01;
 
 export function createRoomVisibility(room, doorController) {
-  function update(playerPosition) {
+  function update(playerPosition, freeCamActive = false) {
+    if (typeof room.updatePortalVisibility === 'function') {
+      room.updatePortalVisibility(playerPosition, freeCamActive);
+      return;
+    }
     const connected = new Set([room.getRoomId ? room.getRoomId(playerPosition) : 'test']);
     let changed = true;
     while (changed) {

@@ -29,7 +29,7 @@ export function createScene({
     sun.shadow.camera.near = 0.5;
     sun.shadow.camera.far = 70;
     sun.shadow.camera.updateProjectionMatrix();
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.mapSize.set(1024, 1024);
     // 小幅偏移用于缓解阴影深度比较误差，同时控制接触阴影的分离程度。
     sun.shadow.normalBias = 0.1;
     sun.shadow.bias = -0.0001;

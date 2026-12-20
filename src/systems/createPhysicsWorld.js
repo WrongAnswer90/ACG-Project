@@ -3,26 +3,34 @@ import * as THREE from 'three';
 
 const PLAYER_MASS = 8;
 const GRAVITY = 30;
-const PLAYER_CENTER_OF_MASS = { x: 0, y: -0.2, z: 0 };
+const PLAYER_CENTER_OF_MASS = { x: 0, y: -0.4, z: 0 };
 const PLAYER_INERTIA = { x: 4 / 3, y: 4 / 3, z: 4 / 3 };
 const IDENTITY_ROTATION = { x: 0, y: 0, z: 0, w: 1 };
 const CONTACT_TOLERANCE = 0.02;
 
-export async function createPhysicsWorld(room, player) {
+export async function createPhysicsWorld(room, player, onProgress = null) {
+  const yieldFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  onProgress?.(0.08);
   await RAPIER.init();
+  onProgress?.(0.32);
+  await yieldFrame();
 
   const world = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
   world.timestep = 1 / 120;
 
-  const floorBody = world.createRigidBody(
-    RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.1, 0),
-  );
-  world.createCollider(
-    RAPIER.ColliderDesc.cuboid(30, 0.1, 30).setFriction(0),
-    floorBody,
-  );
+  if (room.useDefaultFloor !== false) {
+    const floorBody = world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed().setTranslation(0, -0.1, 0),
+    );
+    world.createCollider(
+      RAPIER.ColliderDesc.cuboid(30, 0.1, 30).setFriction(0),
+      floorBody,
+    );
+  }
 
-  for (const shape of room.physicsShapes) {
+  const shapes = room.physicsShapes ?? [];
+  for (let i = 0; i < shapes.length; i += 1) {
+    const shape = shapes[i];
     const body = world.createRigidBody(
       RAPIER.RigidBodyDesc.fixed().setTranslation(...shape.position),
     );
@@ -31,14 +39,65 @@ export async function createPhysicsWorld(room, player) {
       const collider = RAPIER.ColliderDesc.cuboid(...shape.halfExtents)
         .setFriction(shape.shapeType === 'platform' ? 0.0 : 0.0);
       world.createCollider(collider, body);
-      continue;
+    } else {
+      const collider = RAPIER.ColliderDesc.convexHull(shape.vertices);
+      if (collider) {
+        collider.setFriction(1.2);
+        world.createCollider(collider, body);
+      }
     }
 
-    const collider = RAPIER.ColliderDesc.convexHull(shape.vertices);
-    if (collider) {
-      collider.setFriction(1.2);
-      world.createCollider(collider, body);
+    if ((i + 1) % 24 === 0 && i + 1 < shapes.length) {
+      onProgress?.(0.32 + 0.52 * ((i + 1) / shapes.length));
+      await yieldFrame();
     }
+  }
+  onProgress?.(0.90);
+  await yieldFrame();
+
+  const kinematicTmpPos = new THREE.Vector3();
+  for (const entry of room.kinematicPlatforms ?? []) {
+    if (!entry?.object || !entry?.size) continue;
+    entry.object.updateWorldMatrix(true, false);
+    entry.object.getWorldPosition(kinematicTmpPos);
+    const body = world.createRigidBody(
+      RAPIER.RigidBodyDesc.kinematicPositionBased()
+        .setTranslation(kinematicTmpPos.x, kinematicTmpPos.y, kinematicTmpPos.z),
+    );
+    world.createCollider(
+      RAPIER.ColliderDesc.cuboid(entry.size[0] / 2, entry.size[1] / 2, entry.size[2] / 2)
+        .setFriction(entry.friction ?? 0.9),
+      body,
+    );
+    entry.body = body;
+    entry.sync = () => {
+      entry.object.updateWorldMatrix(true, false);
+      entry.object.getWorldPosition(kinematicTmpPos);
+      body.setNextKinematicTranslation(kinematicTmpPos);
+    };
+  }
+
+  for (const barrier of room.breakableBarriers ?? []) {
+    if (!barrier?.position || !barrier?.size) continue;
+    const body = world.createRigidBody(
+      RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(...barrier.position),
+    );
+    let collider = world.createCollider(
+      RAPIER.ColliderDesc.cuboid(barrier.size[0] / 2, barrier.size[1] / 2, barrier.size[2] / 2)
+        .setFriction(barrier.friction ?? 0.5),
+      body,
+    );
+    barrier.setPosition = (x, y, z) => {
+      if (collider) {
+        body.setNextKinematicTranslation({ x, y, z });
+      }
+    };
+    barrier.disable = () => {
+      if (collider) {
+        world.removeCollider(collider, true);
+        collider = null;
+      }
+    };
   }
 
   const dynamicPickups = [];

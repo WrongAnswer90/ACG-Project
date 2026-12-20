@@ -574,9 +574,80 @@ export function applyTriplanarUV(geometry, tileSize = 0.55) {
   return geometry;
 }
 
+let cachedRustNoiseTex = null;
+
+function periodicHash2D(ix, iy, period, seed) {
+  const wx = ((ix % period) + period) % period;
+  const wy = ((iy % period) + period) % period;
+  const n = Math.sin(wx * 127.1 + wy * 311.7 + seed * 74.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+function periodicNoise2D(u, v, period, seed) {
+  const x = u * period;
+  const y = v * period;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const n00 = periodicHash2D(ix, iy, period, seed);
+  const n10 = periodicHash2D(ix + 1, iy, period, seed);
+  const n01 = periodicHash2D(ix, iy + 1, period, seed);
+  const n11 = periodicHash2D(ix + 1, iy + 1, period, seed);
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
+function getRustNoiseTexture() {
+  if (cachedRustNoiseTex) return cachedRustNoiseTex;
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      // R: macro FBM (period 4, 8, 16)
+      const rVal = periodicNoise2D(u, v, 4, 1.3) * 0.55
+        + periodicNoise2D(u, v, 8, 7.1) * 0.30
+        + periodicNoise2D(u, v, 16, 13.7) * 0.15;
+      // G: high-frequency detail + pitting (period 8, 16, 32)
+      const gVal = periodicNoise2D(u, v, 8, 21.4) * 0.45
+        + periodicNoise2D(u, v, 16, 31.9) * 0.35
+        + periodicNoise2D(u, v, 32, 43.2) * 0.20;
+      // B: phase-shifted warp / vertical drip FBM (period 4, 8, 16)
+      const bVal = periodicNoise2D(u, v, 4, 57.6) * 0.50
+        + periodicNoise2D(u, v, 8, 63.3) * 0.30
+        + periodicNoise2D(u, v, 16, 79.1) * 0.20;
+      // A: oil grime / stain FBM (period 4, 8)
+      const aVal = periodicNoise2D(u, v, 4, 91.5) * 0.65
+        + periodicNoise2D(u, v, 8, 107.8) * 0.35;
+
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round(Math.max(0, Math.min(1, rVal)) * 255);
+      data[idx + 1] = Math.round(Math.max(0, Math.min(1, gVal)) * 255);
+      data[idx + 2] = Math.round(Math.max(0, Math.min(1, bVal)) * 255);
+      data[idx + 3] = Math.round(Math.max(0, Math.min(1, aVal)) * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  cachedRustNoiseTex = tex;
+  return tex;
+}
+
 /**
- * Inject randomized, non-repeating world-space 3D FBM rust, vertical drip streaks
- * (for walls), damp floor-edge corrosion, and oil grime stains onto a standard PBR material.
+ * Inject randomized, non-repeating world-space rust, vertical drip streaks
+ * (for walls), damp floor-edge corrosion, and oil grime stains using a single
+ * pre-baked seamless 256x256 RGBA noise LUT (3 texture2D lookups per pixel).
  */
 export function applyWorldSpaceRust(material, {
   mode = 'floor',
@@ -585,10 +656,13 @@ export function applyWorldSpaceRust(material, {
   rustStrength = 0.85,
   grimeStrength = 0.5,
   dampHeight = 1.6,
+  useLocalSpace = false,
 } = {}) {
   const modeId = mode === 'wall' ? 1.0 : (mode === 'metal' ? 2.0 : 0.0);
-  material.customProgramCacheKey = () => `world-rust-${mode}`;
+  const rustNoiseTex = getRustNoiseTexture();
+  material.customProgramCacheKey = () => `world-rust-lut-${mode}-${useLocalSpace ? 'local' : 'world'}`;
   material.onBeforeCompile = (shader) => {
+    shader.uniforms.uRustNoiseTex = { value: rustNoiseTex };
     shader.uniforms.uRustSeed = { value: seed };
     shader.uniforms.uRustScale = { value: rustScale };
     shader.uniforms.uRustStrength = { value: rustStrength };
@@ -608,7 +682,7 @@ export function applyWorldSpaceRust(material, {
         #ifdef USE_INSTANCING
           rustWp = instanceMatrix * rustWp;
         #endif
-        vRustWorldPos = ( modelMatrix * rustWp ).xyz;`,
+        vRustWorldPos = ${useLocalSpace ? 'rustWp.xyz' : '( modelMatrix * rustWp ).xyz'};`,
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -616,93 +690,61 @@ export function applyWorldSpaceRust(material, {
         '#include <common>',
         `#include <common>
         varying vec3 vRustWorldPos;
+        uniform sampler2D uRustNoiseTex;
         uniform float uRustSeed;
         uniform float uRustScale;
         uniform float uRustStrength;
         uniform float uGrimeStrength;
         uniform float uDampHeight;
-        uniform float uRustMode;
-
-        float rustHash3( vec3 p ) {
-          p = fract( p * 0.3183099 + vec3( 0.1, 0.2, 0.3 ) );
-          p *= 17.0;
-          return fract( p.x * p.y * p.z * ( p.x + p.y + p.z ) );
-        }
-
-        float rustNoise3( vec3 x ) {
-          vec3 i = floor( x );
-          vec3 f = fract( x );
-          f = f * f * ( 3.0 - 2.0 * f );
-          return mix(
-            mix(
-              mix( rustHash3( i + vec3( 0.0, 0.0, 0.0 ) ), rustHash3( i + vec3( 1.0, 0.0, 0.0 ) ), f.x ),
-              mix( rustHash3( i + vec3( 0.0, 1.0, 0.0 ) ), rustHash3( i + vec3( 1.0, 1.0, 0.0 ) ), f.x ),
-              f.y
-            ),
-            mix(
-              mix( rustHash3( i + vec3( 0.0, 0.0, 1.0 ) ), rustHash3( i + vec3( 1.0, 0.0, 1.0 ) ), f.x ),
-              mix( rustHash3( i + vec3( 0.0, 1.0, 1.0 ) ), rustHash3( i + vec3( 1.0, 1.0, 1.0 ) ), f.x ),
-              f.y
-            ),
-            f.z
-          );
-        }
-
-        float rustFbm3( vec3 p ) {
-          float value = 0.0;
-          float amp = 0.5;
-          for ( int i = 0; i < 4; i++ ) {
-            value += amp * rustNoise3( p );
-            p = p * 2.03 + vec3( 13.1, 7.7, 19.3 );
-            amp *= 0.5;
-          }
-          return value;
-        }`,
+        uniform float uRustMode;`,
       )
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
         vec3 rustCoord = vRustWorldPos * uRustScale + vec3( uRustSeed, uRustSeed * 0.37, uRustSeed * 0.71 );
-        vec3 rustWarp = vec3(
-          rustNoise3( rustCoord * 0.75 + vec3( 4.1, 1.7, 9.2 ) ),
-          rustNoise3( rustCoord * 0.75 + vec3( 8.3, 6.4, 2.8 ) ),
-          rustNoise3( rustCoord * 0.75 + vec3( 2.5, 11.9, 5.3 ) )
-        ) - 0.5;
-        vec3 rustP = rustCoord + rustWarp * 0.76;
+        vec2 rustUvA = vec2( rustCoord.x + rustCoord.z * 0.37, rustCoord.z - rustCoord.y * 0.61 ) * 0.068;
+        vec2 rustUvB = vec2( rustCoord.x * 0.83 - rustCoord.y * 0.41, rustCoord.z * 0.79 + rustCoord.y * 0.53 ) * 0.21;
+        vec4 rustLutA = texture2D( uRustNoiseTex, rustUvA );
+        vec2 rustWarp = ( rustLutA.ba - 0.5 ) * 0.14;
+        vec4 rustLutB = texture2D( uRustNoiseTex, rustUvB + rustWarp );
+        vec4 rustLutDrip = uRustMode > 0.5 && uRustMode < 1.5
+          ? texture2D( uRustNoiseTex, vec2( ( rustCoord.x + rustCoord.z ) * 0.14, rustCoord.y * 0.025 ) + rustWarp * 0.35 )
+          : rustLutA;
 
-        float rustMacro = smoothstep( 0.28, 0.58, rustFbm3( rustP ) );
-        float rustDetail = smoothstep( 0.24, 0.66, rustFbm3( rustP * 3.1 + vec3( 17.3, 9.1, 5.4 ) ) );
-        float rustCombined = rustMacro * ( 0.62 + 0.58 * rustDetail );
+        float rustMacro = smoothstep( 0.46, 0.72, rustLutA.r * 0.75 + rustLutB.r * 0.25 );
+        float rustDetail = smoothstep( 0.30, 0.72, rustLutB.g );
+        float rustPits = smoothstep( 0.38, 0.78, rustLutB.b );
+        float rustCombined = rustMacro * ( 0.35 + 0.65 * rustDetail ) + rustDetail * rustPits * 0.24;
 
         if ( uRustMode > 0.5 && uRustMode < 1.5 ) {
-          float rustDrips = smoothstep( 0.50, 0.80, rustFbm3( vec3( rustP.x * 1.65, rustP.y * 0.22, rustP.z * 1.65 ) + vec3( 3.7, 0.0, 12.4 ) ) );
+          float rustDrips = smoothstep( 0.50, 0.80, rustLutDrip.b );
           float rustDamp = ( 1.0 - smoothstep( 0.0, uDampHeight, vRustWorldPos.y ) ) * 0.45;
           rustCombined = max( rustCombined, rustDrips * 0.72 ) + rustDamp * ( 0.4 + 0.6 * rustDetail );
         }
 
-        float macroRustMask = clamp( rustCombined * uRustStrength, 0.0, 0.97 );
+        float macroRustMask = clamp( rustCombined * uRustStrength, 0.0, 0.88 );
         float deepRustMask = smoothstep( 0.36, 0.74, rustCombined ) * macroRustMask;
-        float macroGrimeMask = clamp( smoothstep( 0.42, 0.64, rustFbm3( rustP * 0.85 + vec3( 29.4, 3.2, 11.8 ) ) ) * uGrimeStrength, 0.0, 0.95 );
+        float macroGrimeMask = clamp( smoothstep( 0.42, 0.64, rustLutA.a ) * uGrimeStrength, 0.0, 0.95 );
 
         float baseLuma = clamp( dot( diffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) * 3.2, 0.55, 1.45 );
         vec3 rustOxideColor = vec3( 0.135, 0.034, 0.009 ) * baseLuma;
         vec3 rustDeepColor = vec3( 0.042, 0.012, 0.004 ) * baseLuma;
         vec3 rustGrimeColor = vec3( 0.007, 0.006, 0.006 ) * baseLuma;
 
-        diffuseColor.rgb = mix( diffuseColor.rgb, rustOxideColor, macroRustMask * 0.94 );
+        diffuseColor.rgb = mix( diffuseColor.rgb, rustOxideColor, macroRustMask * 0.84 );
         diffuseColor.rgb = mix( diffuseColor.rgb, rustDeepColor, deepRustMask * 0.82 );
         diffuseColor.rgb = mix( diffuseColor.rgb, rustGrimeColor, macroGrimeMask * 0.82 );`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix( roughnessFactor, 0.90, macroRustMask * 0.88 );
+        roughnessFactor = mix( roughnessFactor, 0.76, macroRustMask * 0.62 );
         roughnessFactor = mix( roughnessFactor, 0.22, macroGrimeMask * 0.78 );`,
       )
       .replace(
         '#include <metalnessmap_fragment>',
         `#include <metalnessmap_fragment>
-        metalnessFactor = mix( metalnessFactor, 0.14, macroRustMask * 0.82 );`,
+        metalnessFactor = mix( metalnessFactor, 0.28, macroRustMask * 0.55 );`,
       );
   };
   material.needsUpdate = true;

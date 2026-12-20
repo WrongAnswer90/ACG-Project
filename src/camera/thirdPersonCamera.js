@@ -40,6 +40,10 @@ export function createThirdPersonCamera(player, room, doorController, { introDur
     [-1, 0],
     [0, 1],
     [0, -1],
+    [0.707, 0.707],
+    [-0.707, 0.707],
+    [0.707, -0.707],
+    [-0.707, -0.707],
   ];
   // 自由视角参数（长按 Space 进入，短按 Esc 退出）。
   const FREE_CAM_BASE_SPEED = 6.5;
@@ -123,11 +127,11 @@ export function createThirdPersonCamera(player, room, doorController, { introDur
       Math.sin(displayedPitch),
       Math.cos(displayedPitch) * Math.cos(displayedYaw),
     );
-    visibility.update(player.position);
+    visibility.update(player.position, false);
     room.group.updateMatrixWorld(true);
     const desiredDistance = Math.max(minZoomDistance, zoomDistance + introDistOffset);
     const nearHalfHeight = camera.near * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-    const clearance = Math.max(0.2, Math.hypot(nearHalfHeight * camera.aspect, nearHalfHeight, camera.near));
+    const clearance = Math.max(0.32, Math.hypot(nearHalfHeight * camera.aspect, nearHalfHeight, camera.near));
     const floorClearance = Math.max(clearance, minFloorClearance);
     const probeRadius = Math.min(probeRadiusMax, clearance * 0.65);
     const visibleOccluders = room.occluders.filter(object => {
@@ -164,9 +168,11 @@ export function createThirdPersonCamera(player, room, doorController, { introDur
     }
     intersections.length = 0;
 
-    // 地面防下沉保护（对所有房间生效）。
-    if (direction.y < -1e-4 && followTarget.y > floorClearance) {
-      const groundDistance = (followTarget.y - floorClearance) / -direction.y;
+    // 地面防下沉保护（自动适配 F1 y = 14.0 与坑底 y = -1.8，避免下沉穿地）。
+    const dynamicFloorY = followTarget.y > 10.0 ? 14.0 : (followTarget.y < -0.2 ? -1.8 : 0.0);
+    const safeFloorY = dynamicFloorY + floorClearance;
+    if (direction.y < -1e-4 && followTarget.y > safeFloorY) {
+      const groundDistance = (followTarget.y - safeFloorY) / -direction.y;
       collisionDistance = Math.min(collisionDistance, Math.max(camera.near, groundDistance));
     }
 
@@ -176,8 +182,8 @@ export function createThirdPersonCamera(player, room, doorController, { introDur
       ? allowedDistance
       : Math.min(allowedDistance, THREE.MathUtils.lerp(currentDistance, allowedDistance, recovery));
     camera.position.copy(followTarget).addScaledVector(direction, currentDistance);
-    if (camera.position.y < floorClearance) {
-      camera.position.y = floorClearance;
+    if (camera.position.y < safeFloorY) {
+      camera.position.y = safeFloorY;
     }
     camera.lookAt(followTarget);
     camera.rotateZ((shakeStrength * 0.0018 + impactStrength * 0.01) * Math.sin(shakeTime * 37));
@@ -291,7 +297,7 @@ export function createThirdPersonCamera(player, room, doorController, { introDur
       freeCamEuler.set(freeCamPitch, freeCamYaw, 0, 'YXZ');
       camera.position.copy(freeCamPosition);
       camera.quaternion.setFromEuler(freeCamEuler);
-      visibility.update(camera.position);
+      visibility.update(camera.position, true);
       camera.updateMatrixWorld();
     },
 

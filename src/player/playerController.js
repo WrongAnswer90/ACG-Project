@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 
 const settings = {
-  driveForce: 450, // W/S 驱动力，需足以克服车重和接触摩擦
+  driveForce: 650, // W/S 驱动力，需足以克服车重和接触摩擦
   maxSpeed: 3,    // 水平速度上限
   sprintMaxSpeed: 6,
   turnTorque: 300, // A/D 施加的 Y 轴转向扭矩
   maxTurnSpeed: 3, // A/D 控制的水平角速度上限，弧度/秒
-  drivePointBelowCom: 0.1, // 驱动力作用点低于实际质心的距离
+  drivePointBelowCom: 0.0, // 驱动力作用点低于实际质心的距离
   lateralGripAcceleration: 25, // 接地时履带抵抗侧滑的最大加速度，m/s²
 };
 

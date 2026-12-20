@@ -460,6 +460,8 @@ export function createRobotJoints(materials) {
     joints.at(-1).setValue(0);
   }
 
+  let armAtMaxReach = false;
+
   return {
     group,
     joints,
@@ -504,7 +506,10 @@ export function createRobotJoints(materials) {
         pressingArm.restExtension = pressingArm.extension.getValue();
       }
       pressAmount = THREE.MathUtils.damp(pressAmount, target ? amount : 0, BUTTON_ARM_SPEED, deltaTime);
-      if (!pressingArm) return;
+      if (!pressingArm) {
+        armAtMaxReach = false;
+        return;
+      }
       if (target) pressingArm.target = target.clone();
       const arm = pressingArm;
       group.updateWorldMatrix(true, true);
@@ -520,13 +525,21 @@ export function createRobotJoints(materials) {
       arm.shoulderSpread.rotation.z += pressAmount * (THREE.MathUtils.degToRad(spread) - spreadJoint.pivot.rotation.z);
       const extension = THREE.MathUtils.clamp((length - 1.05) / 0.32 * 100, -50, 100);
       const requestedExtension = THREE.MathUtils.lerp(arm.restExtension, extension, pressAmount);
-      arm.extension.setValue(limitExtension(arm.extension, requestedExtension));
+      const appliedExtension = limitExtension(arm.extension, requestedExtension);
+      arm.extension.setValue(appliedExtension);
+      armAtMaxReach = Boolean(
+        target
+        && pressAmount >= 0.94
+        && (appliedExtension >= 97.5 || (requestedExtension - appliedExtension) > 1.5 || Math.abs(appliedExtension - extension) < 0.8),
+      );
       if (!target && pressAmount < 0.001) {
         pressingArm = null;
         pressAmount = 0;
+        armAtMaxReach = false;
       }
     },
     get buttonPressActive() { return pressingArm !== null; },
+    get buttonPressAtMaxReach() { return armAtMaxReach; },
     setGrip(hand, targetValue, deltaTime) {
       const joint = joints.find(item => item.name === `${hand}-grip`);
       if (!joint) return;

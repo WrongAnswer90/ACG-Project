@@ -20,6 +20,7 @@ import { createMotionBlur } from './systems/createMotionBlur.js';
 import { createImpactSparks } from './systems/createImpactSparks.js';
 import { createBatteryArcFx } from './systems/createBatteryArcFx.js';
 import { createOilTrackSystem } from './systems/createOilTrackSystem.js';
+import { createHybridShadowSystem } from './systems/createHybridShadowSystem.js';
 
 // 全局画面动态模糊参数（与履带专属动态模糊独立）
 const globalMotionBlurSettings = {
@@ -83,7 +84,7 @@ async function startGame(mode = 'game') {
     <div id="scene-fade" class="scene-fade" aria-hidden="true">
       <div id="loading-box" class="loading-box">
         <div class="loading-box__header">
-          <span>LOADING ASSETS</span>
+          <span id="loading-stage-label">LOADING TEXTURES</span>
           <span id="loading-progress-text">0%</span>
         </div>
         <div class="loading-box__bar">
@@ -97,7 +98,7 @@ async function startGame(mode = 'game') {
     <div id="low-power-blackout" class="low-power-blackout" aria-hidden="true"></div>
     <div id="power-surge-overlay" class="power-surge-overlay" aria-hidden="true"></div>
     <div id="speed-boost-overlay" class="speed-boost-overlay" aria-hidden="true"></div>
-    <div id="power-hud" class="power-hud" aria-live="polite">
+    <div id="power-hud" class="power-hud is-holo-hidden" aria-live="polite">
       <div class="power-hud__header">
         <span>SYS POWER</span>
         <span id="power-hud-value" class="power-hud__value">100%</span>
@@ -128,7 +129,7 @@ async function startGame(mode = 'game') {
         <path class="door-prompt__progress" d="M 14 5 L 51 5 L 55 9 L 55 46 L 46 55 L 9 55 L 5 51 L 5 14 Z" pathLength="100" />
       </svg>
       <span class="door-prompt__key">E</span>
-      <span class="door-prompt__tag">DOOR</span>
+      <span id="door-prompt-tag" class="door-prompt__tag">DOOR</span>
     </div>
     <div id="pickup-prompt" class="door-prompt" hidden aria-label="按住 Q 拾取电池">
       <svg class="door-prompt__frame" viewBox="0 0 60 60" aria-hidden="true">
@@ -140,7 +141,7 @@ async function startGame(mode = 'game') {
       <span class="door-prompt__key">Q</span>
       <span class="door-prompt__tag">CELL</span>
     </div>
-    <div id="battery-hud" class="battery-hud" aria-label="电池槽位（0 / 4）">
+    <div id="battery-hud" class="battery-hud is-holo-hidden" aria-label="电池槽位（0 / 4）">
       <div class="battery-hud__header">
         <span>CELL BAY</span>
         <span id="battery-hud-count" class="battery-hud__count">0/4</span>
@@ -208,6 +209,18 @@ async function startGame(mode = 'game') {
         显示碰撞箱（F2）
       </label>
       <label class="collision-control">
+        <input id="shadows-enabled" type="checkbox" checked>
+        启用实时阴影（Shadow Map）
+      </label>
+      <label class="collision-control">
+        <input id="player-glow-enabled" type="checkbox">
+        主角自身发光
+      </label>
+      <label class="collision-control" for="player-glow-intensity">
+        发光亮度 <input id="player-glow-intensity" type="range" min="0" max="60" step="1" value="18">
+        <output id="player-glow-intensity-value">18</output>
+      </label>
+      <label class="collision-control">
         <input id="show-hand-radius" type="checkbox" checked>
         显示手部范围圆柱
       </label>
@@ -240,6 +253,37 @@ async function startGame(mode = 'game') {
         <div id="joint-sliders"></div>
       </details>
     </div>
+    <section id="keypad-modal" class="keypad-modal" role="dialog" aria-modal="true" aria-label="密码门禁终端" hidden>
+      <div class="keypad-panel">
+        <div class="keypad-header">
+          <span>SECURITY KEYPAD // SEC-02</span>
+          <button id="keypad-close" type="button" class="keypad-close" aria-label="关闭">ESC</button>
+        </div>
+        <div id="keypad-display" class="keypad-display">------</div>
+        <div id="keypad-status" class="keypad-status">ENTER PASSCODE</div>
+        <div class="keypad-grid">
+          ${['1', '2', '3', '4', '5', '6', '7', '8', '9', 'CLR', '0', 'OK'].map((k) => `<button type="button" class="keypad-key${k === 'OK' ? ' is-ok' : ''}${k === 'CLR' ? ' is-clr' : ''}" data-key="${k}">${k}</button>`).join('')}
+        </div>
+      </div>
+    </section>
+    <section id="elevator-modal" class="keypad-modal" role="dialog" aria-modal="true" aria-label="电梯楼层终端" hidden>
+      <div class="keypad-panel elevator-panel">
+        <div class="keypad-header">
+          <span>ELEVATOR CONTROL // LIFT-03</span>
+          <button id="elevator-close" type="button" class="keypad-close" aria-label="关闭">ESC</button>
+        </div>
+        <div id="elevator-current-badge" class="elevator-floor-badge">CURRENT: B1</div>
+        <div id="elevator-status" class="keypad-status">SELECT FLOOR</div>
+        <div class="elevator-grid">
+          <button type="button" class="elevator-key is-locked" data-floor="F4"><span>F4</span><span class="elevator-key-tag">LOCKED</span></button>
+          <button type="button" class="elevator-key is-locked" data-floor="F3"><span>F3</span><span class="elevator-key-tag">LOCKED</span></button>
+          <button type="button" class="elevator-key is-locked" data-floor="F2"><span>F2</span><span class="elevator-key-tag">LOCKED</span></button>
+          <button type="button" class="elevator-key" data-floor="F1"><span>F1</span><span class="elevator-key-tag">ACCESS</span></button>
+          <button type="button" class="elevator-key" data-floor="B1"><span>B1</span><span class="elevator-key-tag">ACCESS</span></button>
+          <button type="button" class="elevator-key" data-floor="OPEN"><span>OPEN</span><span class="elevator-key-tag">DOOR</span></button>
+        </div>
+      </div>
+    </section>
     <section class="death-screen" role="dialog" aria-modal="true" aria-labelledby="failure-title" hidden>
       <div class="death-content">
         <h1 id="failure-title">失败</h1>
@@ -253,17 +297,90 @@ async function startGame(mode = 'game') {
 
   const sceneFade = document.querySelector('#scene-fade');
   const loadingBox = document.querySelector('#loading-box');
+  const loadingStageLabel = document.querySelector('#loading-stage-label');
   const loadingProgressText = document.querySelector('#loading-progress-text');
   const loadingProgressFill = document.querySelector('#loading-progress-fill');
+  const yieldFrame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  let loadDisplayedPct = 0;
+  let loadStageMin = 0;
+  let loadStageCap = 8;
+  let loadLabel = 'LOADING TEXTURES';
+  let loadDetail = '';
+  let loadLastTs = performance.now();
+  let loadRafId = 0;
+  let loadStopped = false;
+
+  function renderLoadingText() {
+    loadingStageLabel.textContent = loadLabel;
+    loadingProgressText.textContent = loadDetail
+      ? `${Math.round(loadDisplayedPct)}% ${loadDetail}`
+      : `${Math.round(loadDisplayedPct)}%`;
+  }
+  function tickLoadingBar(ts) {
+    if (loadStopped) return;
+    const dt = Math.min(0.08, Math.max(0.001, (ts - loadLastTs) * 0.001));
+    loadLastTs = ts;
+    if (loadDisplayedPct < loadStageMin) {
+      loadDisplayedPct = loadStageMin;
+    } else if (loadDisplayedPct < loadStageCap) {
+      const remaining = loadStageCap - loadDisplayedPct;
+      loadDisplayedPct += Math.min(remaining, Math.max(dt * 1.4, remaining * (1 - Math.exp(-dt * 0.65))));
+    }
+    renderLoadingText();
+    loadRafId = requestAnimationFrame(tickLoadingBar);
+  }
+  function setLoadingStageRange(minPct, capPct, label, detail = '', glideSec = 1.4) {
+    const nextMin = THREE.MathUtils.clamp(minPct, 0, 100);
+    const nextCap = THREE.MathUtils.clamp(Math.max(nextMin, capPct), 0, 100);
+    const capChanged = Math.abs(nextCap - loadStageCap) > 0.25 || nextMin > loadDisplayedPct + 0.5;
+    loadStageMin = nextMin;
+    loadStageCap = nextCap;
+    if (loadDisplayedPct < loadStageMin) loadDisplayedPct = loadStageMin;
+    if (label) loadLabel = label;
+    loadDetail = detail;
+    renderLoadingText();
+    // 驱动 GPU 合成器 CSS transform 滑行，即使主线程在编译 WASM/着色器仍能平滑前进到区间上限
+    if (capChanged || nextCap === 100) {
+      const dur = Math.max(0.12, glideSec);
+      loadingProgressFill.style.transition = `transform ${dur.toFixed(2)}s cubic-bezier(0.16, 0.84, 0.36, 1)`;
+      loadingProgressFill.style.transform = `scaleX(${(loadStageCap / 100).toFixed(4)})`;
+    }
+  }
+  function stopLoadingBar() {
+    loadStopped = true;
+    if (loadRafId) {
+      cancelAnimationFrame(loadRafId);
+      loadRafId = 0;
+    }
+  }
+  async function finishLoadingBar() {
+    setLoadingStageRange(100, 100, 'SYSTEM READY', '', 0.16);
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    stopLoadingBar();
+  }
+  loadingProgressFill.style.transition = 'none';
+  loadingProgressFill.style.transform = 'scaleX(0)';
+  void loadingProgressFill.offsetWidth;
+  loadRafId = requestAnimationFrame(tickLoadingBar);
+
+  setLoadingStageRange(0, 8, 'LOADING TEXTURES', '', 3.2);
   await preloadRobotTextures((loaded, total) => {
     const ratio = total > 0 ? loaded / total : 1;
-    loadingProgressText.textContent = `${Math.round(ratio * 100)}% (${loaded}/${total})`;
-    loadingProgressFill.style.transform = `scaleX(${ratio.toFixed(4)})`;
+    const minPct = ratio * 34;
+    setLoadingStageRange(minPct, Math.min(34, minPct + 6), 'LOADING TEXTURES', `(${loaded}/${total})`, 2.4);
   });
-  if (session !== gameSession) return;
-  loadingBox.hidden = true;
+  if (session !== gameSession) {
+    stopLoadingBar();
+    return;
+  }
 
   // 初始化场景和主角。
+  setLoadingStageRange(34, 56, 'BUILDING ENVIRONMENT', '', 4.5);
+  await yieldFrame();
+  if (session !== gameSession) {
+    stopLoadingBar();
+    return;
+  }
   let scene;
   let room;
   if (mode === 'test2') {
@@ -277,15 +394,22 @@ async function startGame(mode = 'game') {
       outdoorLighting: false,
       showGrid: false,
       showDefaultGround: false,
-      indoorAmbientIntensity: 0.36,
+      indoorAmbientIntensity: 0.22,
       backgroundColor: 0x0b0e12,
       fogColor: 0x0b0e12,
-      fogNear: 7,
-      fogFar: 34,
+      fogNear: 14,
+      fogFar: 72,
     });
     room = createIndustrialRoom();
   }
   scene.add(room.group);
+  setLoadingStageRange(56, 68, 'ASSEMBLING ROBOT', '', 3.5);
+  await yieldFrame();
+  if (session !== gameSession) {
+    stopLoadingBar();
+    disposeScene(scene);
+    return;
+  }
   const player = createPlayer();
   // 默认姿态下，取两手所有网格顶点到人物中心的最大水平距离。
   player.updateMatrixWorld(true);
@@ -307,6 +431,20 @@ async function startGame(mode = 'game') {
     player.position.copy(room.spawn);
   }
   scene.add(player);
+  const playerGlowLight = new THREE.PointLight(0xdaf0ff, 0, 14, 2.0);
+  playerGlowLight.position.set(0, 0.95, 0);
+  player.add(playerGlowLight);
+  const playerGlowEnabledInput = document.querySelector('#player-glow-enabled');
+  const playerGlowIntensityInput = document.querySelector('#player-glow-intensity');
+  const playerGlowIntensityValue = document.querySelector('#player-glow-intensity-value');
+  function updatePlayerGlow() {
+    const val = Number(playerGlowIntensityInput.value);
+    playerGlowIntensityValue.textContent = String(val);
+    playerGlowLight.intensity = playerGlowEnabledInput.checked ? val : 0;
+  }
+  playerGlowEnabledInput.addEventListener('change', updatePlayerGlow);
+  playerGlowIntensityInput.addEventListener('input', updatePlayerGlow);
+  updatePlayerGlow();
   const handRadiusCylinder = new THREE.Mesh(
     new THREE.CylinderGeometry(1, 1, 1, 64, 1, true),
     new THREE.MeshBasicMaterial({ color: 0x55ddff, transparent: true, opacity: 0.16,
@@ -315,14 +453,26 @@ async function startGame(mode = 'game') {
   handRadiusCylinder.name = 'hand-radius-cylinder';
   handRadiusCylinder.visible = false;
   scene.add(handRadiusCylinder);
-  const physics = await createPhysicsWorld(room, player);
+  setLoadingStageRange(68, 86, 'INITIALIZING PHYSICS', '', 6.0);
+  await yieldFrame();
   if (session !== gameSession) {
+    stopLoadingBar();
+    disposeScene(scene);
+    return;
+  }
+  const physics = await createPhysicsWorld(room, player, (ratio) => {
+    const p = 68 + ratio * 18;
+    setLoadingStageRange(p, Math.min(86, p + 4), 'INITIALIZING PHYSICS', '', 3.2);
+  });
+  if (session !== gameSession) {
+    stopLoadingBar();
     physics.dispose();
     disposeScene(scene);
     return;
   }
   const deathDetector = createDeathDetector(physics);
   const doorController = createDoorController(room, physics);
+  room.attachDoorController?.(doorController);
   const colliderDebug = createColliderDebug(physics);
   scene.add(colliderDebug.group);
   let dead = false;
@@ -344,7 +494,7 @@ async function startGame(mode = 'game') {
   const DOUBLE_Q_INTERVAL_MS = 320;
   // 低电量苏醒过场参数（仅在初始废弃充电舱模式生效）。
   const WAKE_UP_DURATION = 3.8;
-  const WAKE_START_POWER = 4;
+  const WAKE_START_POWER = 30;
   const WAKE_END_POWER = 30;
   const WAKE_HEAD_TILT_YAW = 0.22;
   const WAKE_HEAD_TILT_ROLL = 0.16;
@@ -439,14 +589,214 @@ async function startGame(mode = 'game') {
   powerPlus1.addEventListener('click', onPowerPlus1);
 
   let batteryCount = 0;
+  let playableElapsed = 0;
+  let powerHudRevealed = false;
+  let batteryHudRevealed = false;
+
+  // 全息横向矩形故障显影 + 局部行左右撕裂形变控制器（主面板始终保持完全静止，绝不整体抖动）
+  function createHoloHudController(el) {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'holo-glitch-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    app.appendChild(canvas);
+    const ctx = canvas.getContext('2d');
+
+    // 两层局部行切片副本：仅在故障瞬间截取 1~2 条横行并大幅左右错位，随后瞬间回正
+    const slices = [0, 1].map(() => {
+      const s = document.createElement('div');
+      s.className = 'holo-slice';
+      s.setAttribute('aria-hidden', 'true');
+      s.hidden = true;
+      app.appendChild(s);
+      return s;
+    });
+
+    const REVEAL_DURATION = 1.45;
+    let state = 'hidden'; // 'hidden' | 'revealing' | 'idle'
+    let revealTime = 0;
+    let nextGlitchIn = 3.5 + Math.random() * 4.0;
+    let glitchLeft = 0;
+    let tickAccum = 0;
+
+    function syncBounds() {
+      const appRect = app.getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const pad = 14;
+      const w = Math.ceil(rect.width + pad * 2);
+      const h = Math.ceil(rect.height + pad * 2);
+      canvas.style.left = `${rect.left - appRect.left - pad}px`;
+      canvas.style.top = `${rect.top - appRect.top - pad}px`;
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      return { appRect, rect, pad };
+    }
+
+    function hideSlices() {
+      for (const s of slices) {
+        s.hidden = true;
+        s.style.transform = '';
+        s.style.clipPath = '';
+      }
+    }
+
+    function applyRowSlices(sliceCount, shiftMax, bounds) {
+      if (!bounds) return;
+      const { appRect, rect } = bounds;
+      const baseClasses = el.className
+        .split(' ')
+        .filter((c) => c && c !== 'is-holo-hidden' && c !== 'is-holo-glitch')
+        .join(' ');
+      const activeBands = [];
+      for (let i = 0; i < slices.length; i += 1) {
+        const s = slices[i];
+        if (i >= sliceCount) {
+          s.hidden = true;
+          continue;
+        }
+        const bandH = 12 + Math.random() * 14; // 占高度 12%~26% 的横向窄行
+        const topPct = Math.random() * (98 - bandH);
+        const botPct = Math.max(0, 100 - topPct - bandH);
+        const shiftX = (Math.random() > 0.5 ? 1 : -1) * (10 + Math.random() * shiftMax);
+        const scaleX = 1 + (Math.random() - 0.5) * 0.08;
+        s.className = `${baseClasses} holo-slice`;
+        s.innerHTML = el.innerHTML;
+        s.style.left = `${rect.left - appRect.left}px`;
+        s.style.top = `${rect.top - appRect.top}px`;
+        s.style.width = `${rect.width}px`;
+        s.style.height = `${rect.height}px`;
+        s.style.right = 'auto';
+        s.style.bottom = 'auto';
+        s.style.margin = '0';
+        s.style.opacity = el.style.opacity || '1';
+        s.style.clipPath = `inset(${topPct.toFixed(1)}% 0 ${botPct.toFixed(1)}% 0)`;
+        s.style.transform = `translateX(${shiftX.toFixed(1)}px) scaleX(${scaleX.toFixed(3)})`;
+        s.hidden = false;
+        activeBands.push({ topPct, bandH });
+      }
+      return activeBands;
+    }
+
+    function drawGlitchBars(count, alphaScale, bands = []) {
+      const bounds = syncBounds();
+      if (!bounds) return null;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < count; i += 1) {
+        const bw = 12 + Math.random() * 62;
+        const bh = 2 + Math.random() * 3.5;
+        const bx = Math.random() * Math.max(1, canvas.width - bw);
+        let by;
+        if (bands.length && Math.random() < 0.72) {
+          const b = bands[Math.floor(Math.random() * bands.length)];
+          const yMin = bounds.pad + (b.topPct / 100) * bounds.rect.height;
+          const ySpan = (b.bandH / 100) * bounds.rect.height;
+          by = yMin + Math.random() * Math.max(1, ySpan - bh);
+        } else {
+          by = Math.random() * Math.max(1, canvas.height - bh);
+        }
+        ctx.fillStyle = Math.random() > 0.35
+          ? `rgba(145, 242, 255, ${(0.48 + Math.random() * 0.42) * alphaScale})`
+          : `rgba(215, 252, 255, ${(0.28 + Math.random() * 0.35) * alphaScale})`;
+        ctx.fillRect(bx, by, bw, bh);
+      }
+      return bounds;
+    }
+
+    function clearGlitch() {
+      if (canvas.width > 0 && canvas.height > 0) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      hideSlices();
+      el.style.transform = '';
+    }
+
+    return {
+      triggerReveal() {
+        if (state !== 'hidden') return;
+        state = 'revealing';
+        revealTime = 0;
+        tickAccum = 0;
+        el.classList.remove('is-holo-hidden');
+        el.style.opacity = '0';
+        el.style.transform = '';
+        syncBounds();
+      },
+      update(dt) {
+        if (state === 'hidden' || dt <= 0) return;
+        if (state === 'revealing') {
+          revealTime += dt;
+          const p = THREE.MathUtils.clamp(revealTime / REVEAL_DURATION, 0, 1);
+          const barCount = p < 0.42
+            ? Math.round(12 + 18 * (p / 0.42))
+            : Math.max(0, Math.round(24 * (1 - (p - 0.42) / 0.58)));
+          const barAlpha = p < 0.42 ? 1.0 : (1 - (p - 0.42) / 0.58);
+          tickAccum += dt;
+          if (tickAccum >= 0.045) {
+            tickAccum = 0;
+            const bounds = syncBounds();
+            let bands = [];
+            if (p >= 0.25 && p < 0.85 && Math.random() < 0.6) {
+              bands = applyRowSlices(Math.random() < 0.5 ? 1 : 2, (1 - p) * 20, bounds) || [];
+            } else {
+              hideSlices();
+            }
+            drawGlitchBars(barCount, barAlpha, bands);
+          }
+          const hudOpacity = p < 0.25 ? 0 : THREE.MathUtils.smoothstep(p, 0.25, 0.92);
+          el.style.opacity = hudOpacity.toFixed(3);
+          el.style.transform = '';
+          if (p >= 1) {
+            state = 'idle';
+            el.style.opacity = '';
+            clearGlitch();
+            nextGlitchIn = 3.5 + Math.random() * 4.0;
+          }
+          return;
+        }
+
+        // 稳定态：主面板完全静止，低频随机对 1~2 条窄横行做大幅左右撕裂错位后回正
+        if (glitchLeft > 0) {
+          glitchLeft -= dt;
+          tickAccum += dt;
+          if (tickAccum >= 0.042) {
+            tickAccum = 0;
+            const bounds = syncBounds();
+            const bands = applyRowSlices(Math.random() < 0.45 ? 2 : 1, 18, bounds) || [];
+            drawGlitchBars(2 + Math.floor(Math.random() * 3), 0.78, bands);
+          }
+          if (glitchLeft <= 0) {
+            clearGlitch();
+            nextGlitchIn = 3.5 + Math.random() * 4.0;
+          }
+        } else {
+          nextGlitchIn -= dt;
+          if (nextGlitchIn <= 0) {
+            glitchLeft = 0.12 + Math.random() * 0.07;
+            tickAccum = 0.05;
+          }
+        }
+      },
+    };
+  }
+
   const MAX_BATTERY_SLOTS = 4;
   const batteryHud = document.querySelector('#battery-hud');
   const batteryHudCount = document.querySelector('#battery-hud-count');
   const batterySlotWraps = Array.from(batteryHud.querySelectorAll('.battery-slot__wrap'));
   const batterySlots = Array.from(batteryHud.querySelectorAll('.battery-slot'));
+  const powerHolo = createHoloHudController(powerHud);
+  const batteryHolo = createHoloHudController(batteryHud);
   const doorInteraction = createDoorInteraction(player, physics, doorController);
   const pickupInteraction = createPickupInteraction(player, physics, {
     onCollect() {
+      if (!batteryHudRevealed) {
+        batteryHudRevealed = true;
+        batteryHolo.triggerReveal();
+      }
       if (batteryCount < MAX_BATTERY_SLOTS) {
         batterySlotWraps[batteryCount]?.classList.add('is-filled');
         batterySlots[batteryCount]?.classList.add('is-filled');
@@ -531,12 +881,14 @@ async function startGame(mode = 'game') {
     nCtx.putImageData(imgData, 0, 0);
     impactNoise.style.backgroundImage = `url(${noiseCanvas.toDataURL()})`;
   }
-  renderer.shadowMap.enabled = true;
+  let hybridShadows = null;
+  renderer.shadowMap.enabled = mode !== 'game';
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
 
   const input = createInput(renderer.domElement);
   const doorPrompt = document.querySelector('#door-prompt');
+  const doorPromptTag = document.querySelector('#door-prompt-tag');
   const pickupPrompt = document.querySelector('#pickup-prompt');
   const freeCamHud = document.querySelector('#free-cam-hud');
   const freeCamCharge = document.querySelector('#free-cam-charge');
@@ -629,9 +981,9 @@ async function startGame(mode = 'game') {
   let pickupHoldStartedAt = 0;
   let pickupHoldTriggered = false;
   const DOOR_HOLD_DURATION = 700;
-  const DOOR_BUTTON_DISTANCE = 2;
-  const PICKUP_SEARCH_DISTANCE = 3.2;
-  const PICKUP_REACH_DISTANCE = 2.2;
+  const DOOR_BUTTON_DISTANCE = 3.4;
+  const PICKUP_SEARCH_DISTANCE = 4.8;
+  const PICKUP_REACH_DISTANCE = 3.5;
   // 人物中心到按钮所在平面的垂直距离小于此值时，无法转向，E 框变灰。
   const MIN_WALL_DISTANCE = 0.92;
   const DOOR_WALL_HALF_THICKNESS = 0.175;
@@ -644,6 +996,8 @@ async function startGame(mode = 'game') {
     for (const item of pickups) {
       if (item.collected) continue;
       item.object.getWorldPosition(pickupPromptPos);
+      // 垂直高度差超过 1.25m 时隐藏 Q 提示（避免从楼上隔着地板看到下方电池）
+      if (Math.abs(pickupPromptPos.y - playerPosition.y) > 1.25) continue;
       const dist = Math.hypot(pickupPromptPos.x - playerPosition.x, pickupPromptPos.z - playerPosition.z);
       if (dist < bestDist) {
         best = item;
@@ -736,9 +1090,9 @@ async function startGame(mode = 'game') {
     promptForward.set(0, 0, -1).applyQuaternion(physics.playerBody.rotation());
     const inFront = promptForward.x * (promptPosition.x - playerPosition.x)
       + promptForward.z * (promptPosition.z - playerPosition.z) >= 0;
-    const pressAxis = button.pressAxis ?? 'x';
+    const planeAxis = door.normalAxis ?? button.pressAxis ?? 'x';
     const buttonPlaneDistance = (
-      pressAxis === 'z'
+      planeAxis === 'z'
         ? (playerPosition.z - promptPosition.z)
         : (playerPosition.x - promptPosition.x)
     ) * buttonFace;
@@ -762,6 +1116,7 @@ async function startGame(mode = 'game') {
       ? THREE.MathUtils.clamp((time - holdStartedAt) / DOOR_HOLD_DURATION, 0, 1)
       : 0;
     doorPrompt.hidden = false;
+    doorPromptTag.textContent = door.promptTag ?? 'DOOR';
     const screenX = (promptPosition.x + 1) * app.clientWidth / 2;
     const screenY = (1 - promptPosition.y) * app.clientHeight / 2;
     const proximityScale = THREE.MathUtils.clamp(1.65 - distance * 0.22, 0.9, 1.55);
@@ -815,7 +1170,7 @@ async function startGame(mode = 'game') {
   }
 
   function onDoorPromptKeyDown(event) {
-    if (event.repeat || dead || wakeUpActive || cameraController.freeCamActive || document.activeElement instanceof HTMLInputElement) return;
+    if (event.repeat || dead || wakeUpActive || keypadOpen || elevatorPanelOpen || cameraController.freeCamActive || document.activeElement instanceof HTMLInputElement) return;
     if (event.code === 'KeyE' && !doorPrompt.hidden && doorPrompt.classList.contains('door-prompt--out-of-reach')) {
       shakePrompt(doorPrompt);
     }
@@ -878,6 +1233,25 @@ async function startGame(mode = 'game') {
     motionBlur.render(scene, camera, 0, 1 / 60);
   }
   showColliders.addEventListener('change', updateColliderVisibility);
+  const shadowsEnabled = document.querySelector('#shadows-enabled');
+  function updateShadowEnabled() {
+    if (hybridShadows) {
+      hybridShadows.setEnabled(shadowsEnabled.checked);
+      return;
+    }
+    renderer.shadowMap.enabled = shadowsEnabled.checked;
+    renderer.shadowMap.needsUpdate = true;
+    scene.traverse((object) => {
+      if (shadowsEnabled.checked && object.shadow) {
+        object.shadow.needsUpdate = true;
+      }
+      const mats = Array.isArray(object.material) ? object.material : [object.material];
+      for (const mat of mats) {
+        if (mat) mat.needsUpdate = true;
+      }
+    });
+  }
+  shadowsEnabled.addEventListener('change', updateShadowEnabled);
   const deathScreen = document.querySelector('.death-screen');
   const returnMenuButton = document.querySelector('#return-menu');
   const retryButton = document.querySelector('#retry-game');
@@ -901,6 +1275,17 @@ async function startGame(mode = 'game') {
   const impactOrigin = new THREE.Vector3();
   const impactSparks = createImpactSparks(scene);
   const oilTrackSystem = createOilTrackSystem(scene, room, player);
+  if (mode === 'game' && room.hybridShadowConfig) {
+    hybridShadows = createHybridShadowSystem({
+      renderer,
+      scene,
+      player,
+      config: room.hybridShadowConfig,
+      extraHideRoots: [handRadiusCylinder, colliderDebug.group],
+    });
+    hybridShadows.patchMaterials(scene);
+    hybridShadows.setEnabled(shadowsEnabled.checked);
+  }
   let impactCooldown = 0;
   let impactBlueFlash = 0;
 
@@ -966,6 +1351,259 @@ async function startGame(mode = 'game') {
     }
   }
 
+  // 密码盒弹窗交互（支持鼠标点击 + 键盘输入，暂定为不可打开）
+  const keypadModal = document.querySelector('#keypad-modal');
+  const keypadDisplay = document.querySelector('#keypad-display');
+  const keypadStatus = document.querySelector('#keypad-status');
+  const keypadCloseBtn = document.querySelector('#keypad-close');
+  const keypadPanel = keypadModal.querySelector('.keypad-panel');
+  let keypadOpen = false;
+  let keypadCode = '';
+
+  function renderKeypad() {
+    keypadDisplay.textContent = keypadCode.padEnd(6, '-');
+  }
+  function closeKeypad() {
+    if (!keypadOpen) return;
+    keypadOpen = false;
+    keypadModal.hidden = true;
+    keypadStatus.textContent = 'ENTER PASSCODE';
+    keypadStatus.classList.remove('is-error');
+    keypadPanel.classList.remove('is-shake');
+  }
+  function openKeypad() {
+    if (dead) return;
+    keypadOpen = true;
+    keypadCode = '';
+    keypadStatus.textContent = 'ENTER PASSCODE';
+    keypadStatus.classList.remove('is-error');
+    keypadPanel.classList.remove('is-shake');
+    renderKeypad();
+    keypadModal.hidden = false;
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  }
+  function handleKeypadInput(key) {
+    if (!keypadOpen) return;
+    if (key === 'CLR' || key === 'Backspace') {
+      keypadCode = key === 'CLR' ? '' : keypadCode.slice(0, -1);
+      keypadStatus.textContent = 'ENTER PASSCODE';
+      keypadStatus.classList.remove('is-error');
+      renderKeypad();
+      return;
+    }
+    if (key === 'OK' || key === 'Enter') {
+      keypadStatus.textContent = 'ACCESS DENIED // 密码错误';
+      keypadStatus.classList.add('is-error');
+      keypadPanel.classList.remove('is-shake');
+      void keypadPanel.offsetWidth;
+      keypadPanel.classList.add('is-shake');
+      keypadCode = '';
+      renderKeypad();
+      return;
+    }
+    if (/^[0-9]$/.test(key) && keypadCode.length < 6) {
+      keypadCode += key;
+      keypadStatus.textContent = 'ENTER PASSCODE';
+      keypadStatus.classList.remove('is-error');
+      renderKeypad();
+    }
+  }
+  function onKeypadClick(e) {
+    const btn = e.target.closest('.keypad-key');
+    if (btn) handleKeypadInput(btn.dataset.key);
+  }
+  function onKeypadKeyDown(e) {
+    if (!keypadOpen) return;
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      closeKeypad();
+      return;
+    }
+    if (/^[0-9]$/.test(e.key) || e.key === 'Backspace' || e.key === 'Enter') {
+      e.preventDefault();
+      handleKeypadInput(e.key);
+    }
+  }
+  keypadModal.addEventListener('click', onKeypadClick);
+  keypadCloseBtn.addEventListener('click', closeKeypad);
+  window.addEventListener('keydown', onKeypadKeyDown);
+  room.setOnOpenKeypad?.(openKeypad);
+
+  // 电梯楼层选择终端（B1 ↔ F1，F2–F4 权限不足）
+  const elevatorModal = document.querySelector('#elevator-modal');
+  const elevatorCloseBtn = document.querySelector('#elevator-close');
+  const elevatorCurrentBadge = document.querySelector('#elevator-current-badge');
+  const elevatorStatus = document.querySelector('#elevator-status');
+  const elevatorPanel = elevatorModal.querySelector('.elevator-panel');
+  const elevatorKeys = Array.from(elevatorModal.querySelectorAll('.elevator-key'));
+  let elevatorPanelOpen = false;
+  let elevatorCloseTimer = 0;
+
+  function renderElevatorPanel() {
+    const { floor } = room.getElevatorState?.() ?? { floor: 'B1' };
+    elevatorCurrentBadge.textContent = `CURRENT: ${floor}`;
+    for (const btn of elevatorKeys) {
+      btn.classList.toggle('is-current', btn.dataset.floor === floor);
+    }
+  }
+  function closeElevatorPanel() {
+    if (elevatorCloseTimer) {
+      clearTimeout(elevatorCloseTimer);
+      elevatorCloseTimer = 0;
+    }
+    if (!elevatorPanelOpen) return;
+    elevatorPanelOpen = false;
+    elevatorModal.hidden = true;
+    elevatorStatus.textContent = 'SELECT FLOOR';
+    elevatorStatus.classList.remove('is-error', 'is-ok');
+    elevatorPanel.classList.remove('is-shake');
+  }
+  function openElevatorPanel() {
+    if (dead) return;
+    const { busy } = room.getElevatorState?.() ?? { busy: false };
+    if (busy) return;
+    elevatorPanelOpen = true;
+    elevatorStatus.textContent = 'SELECT FLOOR';
+    elevatorStatus.classList.remove('is-error', 'is-ok');
+    elevatorPanel.classList.remove('is-shake');
+    renderElevatorPanel();
+    elevatorModal.hidden = false;
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  }
+  function handleElevatorSelect(floor) {
+    if (!elevatorPanelOpen) return;
+    const { floor: curFloor, busy } = room.getElevatorState?.() ?? { floor: 'B1', busy: false };
+    if (busy) return;
+    if (floor === 'F2' || floor === 'F3' || floor === 'F4') {
+      elevatorStatus.textContent = 'ACCESS DENIED // 权限不足';
+      elevatorStatus.classList.remove('is-ok');
+      elevatorStatus.classList.add('is-error');
+      elevatorPanel.classList.remove('is-shake');
+      void elevatorPanel.offsetWidth;
+      elevatorPanel.classList.add('is-shake');
+      return;
+    }
+    if (floor === 'OPEN' || floor === curFloor) {
+      const res = room.openCurrentElevatorDoor?.();
+      if (res === 'already-open') {
+        elevatorStatus.textContent = 'DOOR ALREADY OPEN // 当前楼层门已开启';
+        elevatorStatus.classList.remove('is-error', 'is-ok');
+        return;
+      }
+      if (res === 'closing-outer' || res === 'opening') {
+        elevatorStatus.textContent = res === 'closing-outer'
+          ? 'AIRLOCK INTERLOCK // 先关闭外侧门再开启电梯门'
+          : `OPENING // 正在开启 ${curFloor} 电梯门`;
+        elevatorStatus.classList.remove('is-error');
+        elevatorStatus.classList.add('is-ok');
+        if (elevatorCloseTimer) clearTimeout(elevatorCloseTimer);
+        elevatorCloseTimer = setTimeout(() => {
+          elevatorCloseTimer = 0;
+          closeElevatorPanel();
+        }, 350);
+        return;
+      }
+      elevatorStatus.textContent = 'SYSTEM BUSY // 门控运行中';
+      elevatorStatus.classList.remove('is-ok');
+      return;
+    }
+    if (floor === 'F1' || floor === 'B1') {
+      room.requestElevatorFloor?.(floor);
+      elevatorStatus.textContent = `CONFIRMED // 正在前往 ${floor}`;
+      elevatorStatus.classList.remove('is-error');
+      elevatorStatus.classList.add('is-ok');
+      if (elevatorCloseTimer) clearTimeout(elevatorCloseTimer);
+      elevatorCloseTimer = setTimeout(() => {
+        elevatorCloseTimer = 0;
+        closeElevatorPanel();
+      }, 350);
+    }
+  }
+  function onElevatorClick(e) {
+    const btn = e.target.closest('.elevator-key');
+    if (btn) handleElevatorSelect(btn.dataset.floor);
+  }
+  function onElevatorKeyDown(e) {
+    if (!elevatorPanelOpen) return;
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      closeElevatorPanel();
+      return;
+    }
+    if (e.key === '1') { e.preventDefault(); handleElevatorSelect('F1'); }
+    else if (e.key === '2') { e.preventDefault(); handleElevatorSelect('F2'); }
+    else if (e.key === '3') { e.preventDefault(); handleElevatorSelect('F3'); }
+    else if (e.key === '4') { e.preventDefault(); handleElevatorSelect('F4'); }
+    else if (e.key === 'b' || e.key === 'B') { e.preventDefault(); handleElevatorSelect('B1'); }
+  }
+  elevatorModal.addEventListener('click', onElevatorClick);
+  elevatorCloseBtn.addEventListener('click', closeElevatorPanel);
+  window.addEventListener('keydown', onElevatorKeyDown);
+  room.setOnOpenElevator?.(openElevatorPanel);
+
+  const b1FogColor = new THREE.Color(0x0b0e12);
+  const f1FogColor = new THREE.Color(0xeef5fc);
+
+  function teleportTo(x, y, z, elevatorFloor = null) {
+    if (dead) return;
+    doorInteraction.stop();
+    pickupInteraction.stop();
+    closeKeypad();
+    closeElevatorPanel();
+    if (cameraController.freeCamActive) exitFreeCamMode();
+    if (wakeUpActive) {
+      wakeUpActive = false;
+      wakeUpElapsed = WAKE_UP_DURATION;
+      player.userData.setWakePose?.(null);
+    }
+    if (elevatorFloor) {
+      room.setElevatorFloorImmediate?.(elevatorFloor);
+    }
+    const idRot = { x: 0, y: 0, z: 0, w: 1 };
+    physics.playerBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    physics.playerBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    physics.playerBody.setTranslation({ x, y, z }, true);
+    physics.playerBody.setRotation(idRot, true);
+    physics.syncPlayerColliders();
+    player.position.set(x, y, z);
+    player.quaternion.set(0, 0, 0, 1);
+    previousPhysicsPosition.set(x, y, z);
+    currentPhysicsPosition.set(x, y, z);
+    previousPhysicsRotation.set(0, 0, 0, 1);
+    currentPhysicsRotation.set(0, 0, 0, 1);
+    const heading = getWrappedPlayerHeading(idRot);
+    previousPhysicsHeading = heading;
+    currentPhysicsHeading = heading;
+  }
+
+  function onTeleportKeyDown(event) {
+    if (event.ctrlKey || event.metaKey) {
+      if (['Equal', 'Minus', 'NumpadAdd', 'NumpadSubtract', 'Digit0', 'Numpad0'].includes(event.code)) {
+        event.preventDefault();
+        return;
+      }
+      if (event.repeat || document.activeElement instanceof HTMLInputElement) return;
+      if (event.code === 'Digit1') {
+        event.preventDefault();
+        teleportTo(0, 0.54, 4.8);
+      } else if (event.code === 'Digit2') {
+        event.preventDefault();
+        teleportTo(0, 0.54, -16.2);
+      } else if (event.code === 'Digit3') {
+        event.preventDefault();
+        teleportTo(0, 0.54, -42.22, 'B1');
+      } else if (event.code === 'Digit4') {
+        event.preventDefault();
+        teleportTo(0, 14.54, -54.0, 'F1');
+      }
+    }
+  }
+  window.addEventListener('keydown', onTeleportKeyDown);
+
   window.addEventListener('keydown', onDebugKeyDown);
   window.addEventListener('resize', resize);
   resize();
@@ -1001,7 +1639,6 @@ async function startGame(mode = 'game') {
     if (!dead && wakeUpActive) {
       wakeUpElapsed = Math.min(WAKE_UP_DURATION, wakeUpElapsed + deltaTime);
       const t = wakeUpElapsed / WAKE_UP_DURATION;
-      const chargeT = smoothstep01(0.05, 0.72, t);
       const liftT = smoothstep01(0.18, 0.68, t);
       const headT = smoothstep01(0.32, 0.76, t);
       const shiver = (t > 0.16 && t < 0.30) ? Math.sin(t * 95) * 0.03 : 0;
@@ -1020,7 +1657,7 @@ async function startGame(mode = 'game') {
         neckYaw = WAKE_HEAD_TILT_YAW * tiltFactor;
         headRoll = WAKE_HEAD_TILT_ROLL * tiltFactor;
       }
-      power = THREE.MathUtils.lerp(WAKE_START_POWER, WAKE_END_POWER, chargeT);
+      power = WAKE_END_POWER;
       player.userData.setWakePose({
         bodyLower: -0.22 * (1 - liftT),
         bodyPitch: -0.18 * (1 - liftT),
@@ -1035,6 +1672,16 @@ async function startGame(mode = 'game') {
         wakeUpActive = false;
         player.userData.setWakePose(null);
       }
+    } else if (!dead && !powerHudRevealed) {
+      playableElapsed += deltaTime;
+      if (playableElapsed >= 1.0) {
+        powerHudRevealed = true;
+        powerHolo.triggerReveal();
+      }
+    }
+    if (!dead) {
+      powerHolo.update(deltaTime);
+      batteryHolo.update(deltaTime);
     }
 
     physicsAccumulator += deltaTime;
@@ -1042,7 +1689,7 @@ async function startGame(mode = 'game') {
       previousPhysicsPosition.copy(currentPhysicsPosition);
       previousPhysicsRotation.copy(currentPhysicsRotation);
       previousPhysicsHeading = currentPhysicsHeading;
-      if (cameraController.freeCamActive || wakeUpActive) {
+      if (cameraController.freeCamActive || wakeUpActive || keypadOpen || elevatorPanelOpen) {
         const vel = physics.playerBody.linvel();
         const ang = physics.playerBody.angvel();
         const linDamp = Math.exp(-8 * physics.fixedTimeStep);
@@ -1062,6 +1709,7 @@ async function startGame(mode = 'game') {
       pickupInteraction.update(physics.fixedTimeStep);
       physics.syncPlayerColliders();
       doorController.update(physics.fixedTimeStep);
+      room.stepPhysics?.(physics.fixedTimeStep);
       physics.world.step();
       const bodyAngularVelocity = physics.playerBody.angvel();
       const bodyLinearVelocity = physics.playerBody.linvel();
@@ -1203,7 +1851,7 @@ async function startGame(mode = 'game') {
     player.userData.setBodyLower(pickupInteraction.lowering, deltaTime);
     player.userData.updateMotion(deltaTime);
     impactSparks.update(deltaTime);
-    oilTrackSystem.update(deltaTime, player.position, player.quaternion, physics.hasPlayerGroundContact());
+    oilTrackSystem.update(deltaTime, player.position, player.quaternion, physics.hasPlayerGroundContact() && player.position.y < 4.0);
     batteryArcFx.update(deltaTime);
     powerArcFx.update(deltaTime);
     physics.syncPlayerColliders();
@@ -1211,10 +1859,17 @@ async function startGame(mode = 'game') {
     room.update?.(time * 0.001, deltaTime, {
       wakeUpActive,
       wakeProgress: WAKE_UP_DURATION > 0 ? wakeUpElapsed / WAKE_UP_DURATION : 1,
+      playerPosition: player.position,
+      playerLinvel: physics.playerBody.linvel(),
+      playerActive: pickupInteraction.active || doorInteraction.active,
+      renderer,
     });
 
     if (cameraController.freeCamActive) {
       cameraController.updateFreeCam(input, deltaTime);
+      doorPrompt.hidden = true;
+      pickupPrompt.hidden = true;
+    } else if (keypadOpen || elevatorPanelOpen) {
       doorPrompt.hidden = true;
       pickupPrompt.hidden = true;
     } else {
@@ -1222,6 +1877,13 @@ async function startGame(mode = 'game') {
       cameraController.updateZoom(input.mouse.wheelDelta);
       cameraController.updateMotion(physics.playerBody.linvel(), physics.playerBody.angvel(), deltaTime);
       cameraController.updatePosition(deltaTime);
+    }
+    if (mode === 'game' && scene.fog) {
+      const f1Factor = THREE.MathUtils.smoothstep(player.position.y, 4.0, 12.5);
+      scene.fog.color.lerpColors(b1FogColor, f1FogColor, f1Factor);
+      scene.fog.near = THREE.MathUtils.lerp(14, 36, f1Factor);
+      scene.fog.far = THREE.MathUtils.lerp(72, 140, f1Factor);
+      scene.background.lerpColors(b1FogColor, f1FogColor, f1Factor);
     }
     impactBlueFlash *= Math.exp(-5.5 * deltaTime);
     if (impactBlueFlash < 0.005) impactBlueFlash = 0;
@@ -1279,6 +1941,7 @@ async function startGame(mode = 'game') {
       Math.hypot(av.x, av.y, av.z) / 2.5,
       mouseDeltaSpeed,
     );
+    hybridShadows?.update(camera);
     motionBlur.render(scene, camera, cameraController.freeCamActive ? 0 : motionSpeed, deltaTime);
     // 用渲染循环的真实时间间隔统计，每半秒更新一次。
     fpsSampleStart ??= time;
@@ -1293,6 +1956,107 @@ async function startGame(mode = 'game') {
       renderer.setAnimationLoop(null);
     }
   }
+
+  // 预热所有纹理与着色器（含初始镜头视野之外的物体），消除初次转视角卡顿
+  setLoadingStageRange(86, 98, 'WARMING GPU SHADERS', '', 4.5);
+  await yieldFrame();
+  if (session !== gameSession) {
+    stopLoadingBar();
+    input.dispose();
+    physics.dispose();
+    disposeScene(scene);
+    return;
+  }
+  {
+    const texKeys = [
+      'map',
+      'normalMap',
+      'roughnessMap',
+      'metalnessMap',
+      'aoMap',
+      'emissiveMap',
+      'alphaMap',
+      'bumpMap',
+    ];
+    const uniqueTextures = new Set();
+    const savedCullStates = [];
+    scene.updateMatrixWorld(true);
+    scene.traverse((obj) => {
+      if (!obj.isMesh) return;
+      savedCullStates.push([obj, obj.frustumCulled]);
+      obj.frustumCulled = false;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const mat of mats) {
+        if (!mat) continue;
+        for (const key of texKeys) {
+          const tex = mat[key];
+          if (tex && tex.isTexture) {
+            uniqueTextures.add(tex);
+          }
+        }
+      }
+    });
+    const texList = Array.from(uniqueTextures);
+    for (let i = 0; i < texList.length; i += 4) {
+      const end = Math.min(texList.length, i + 4);
+      for (let j = i; j < end; j += 1) {
+        renderer.initTexture(texList[j]);
+      }
+      const subMin = 86 + (end / Math.max(1, texList.length)) * 10;
+      setLoadingStageRange(subMin, Math.min(98, subMin + 4), 'WARMING GPU SHADERS', `(${end}/${texList.length})`, 2.2);
+      await new Promise((r) => requestAnimationFrame(r));
+      if (session !== gameSession) {
+        stopLoadingBar();
+        input.dispose();
+        physics.dispose();
+        disposeScene(scene);
+        return;
+      }
+    }
+    if (hybridShadows) {
+      await hybridShadows.bakeStaticAtlasAsync(() => new Promise((r) => requestAnimationFrame(r)), 4);
+      if (session !== gameSession) {
+        stopLoadingBar();
+        input.dispose();
+        physics.dispose();
+        hybridShadows.dispose();
+        disposeScene(scene);
+        return;
+      }
+      hybridShadows.update(camera);
+    }
+    await yieldFrame();
+    if (session !== gameSession) {
+      stopLoadingBar();
+      input.dispose();
+      physics.dispose();
+      hybridShadows?.dispose();
+      disposeScene(scene);
+      return;
+    }
+    renderer.compile(scene, camera);
+    await yieldFrame();
+    if (session !== gameSession) {
+      stopLoadingBar();
+      input.dispose();
+      physics.dispose();
+      hybridShadows?.dispose();
+      disposeScene(scene);
+      return;
+    }
+    renderer.render(scene, camera);
+    for (const [obj, prevCull] of savedCullStates) {
+      obj.frustumCulled = prevCull;
+    }
+  }
+  await finishLoadingBar();
+  if (session !== gameSession) {
+    input.dispose();
+    physics.dispose();
+    disposeScene(scene);
+    return;
+  }
+  loadingBox.hidden = true;
 
   renderer.setAnimationLoop(frame);
   requestAnimationFrame(() => {
@@ -1319,6 +2083,18 @@ async function startGame(mode = 'game') {
     powerMinus1.removeEventListener('click', onPowerMinus1);
     powerPlus1.removeEventListener('click', onPowerPlus1);
     showColliders.removeEventListener('change', updateColliderVisibility);
+    shadowsEnabled.removeEventListener('change', updateShadowEnabled);
+    playerGlowEnabledInput.removeEventListener('change', updatePlayerGlow);
+    playerGlowIntensityInput.removeEventListener('input', updatePlayerGlow);
+    keypadModal.removeEventListener('click', onKeypadClick);
+    keypadCloseBtn.removeEventListener('click', closeKeypad);
+    window.removeEventListener('keydown', onKeypadKeyDown);
+    if (elevatorCloseTimer) clearTimeout(elevatorCloseTimer);
+    elevatorModal.removeEventListener('click', onElevatorClick);
+    elevatorCloseBtn.removeEventListener('click', closeElevatorPanel);
+    window.removeEventListener('keydown', onElevatorKeyDown);
+    window.removeEventListener('keydown', onTeleportKeyDown);
+    stopLoadingBar();
     window.removeEventListener('keydown', onDebugKeyDown);
     window.removeEventListener('keydown', onDoorPromptKeyDown);
     window.removeEventListener('keydown', onFreeCamKeyDown);
@@ -1330,6 +2106,7 @@ async function startGame(mode = 'game') {
     motionBlur.dispose();
     impactSparks.dispose();
     oilTrackSystem.dispose();
+    hybridShadows?.dispose();
     disposeScene(scene);
     renderer.dispose();
   };
@@ -1341,6 +2118,13 @@ if (TRACK_DEBUG) {
   preloadRobotTextures();
   showMainMenu();
 }
+
+// 禁用浏览器 Ctrl/Cmd + 滚轮缩放，防止缩放游戏 UI
+window.addEventListener('wheel', (event) => {
+  if (event.ctrlKey || event.metaKey) {
+    event.preventDefault();
+  }
+}, { passive: false });
 
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {

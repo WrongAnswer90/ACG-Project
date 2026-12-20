@@ -24,8 +24,12 @@ export function createInput(mouseTarget = window) {
     if (mouseTarget !== window && document.pointerLockElement !== mouseTarget) {
       return;
     }
-    mouse.deltaX += event.movementX;
-    mouse.deltaY += event.movementY;
+    // 过滤 Windows Chromium Pointer Lock 偶发的单帧光标跳变毛刺，避免自由视角突变
+    if (Math.abs(event.movementX) > 220 || Math.abs(event.movementY) > 220) {
+      return;
+    }
+    mouse.deltaX += Math.max(-140, Math.min(140, event.movementX));
+    mouse.deltaY += Math.max(-140, Math.min(140, event.movementY));
   }
 
   function onWheel(event) {

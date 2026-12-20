@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 
-const INTERACTION_DISTANCE = 3.4;
+const INTERACTION_DISTANCE = 4.8;
 const FACING_THRESHOLD = 0;
 // 门滑动的最大速度，单位为米每秒。
-const SLIDE_SPEED = 4;
+const SLIDE_SPEED = 6;
 const DOOR_OPEN_TRAVEL = 0.12;
 const CONTACT_CLEARANCE = 0.015;
 
@@ -14,6 +14,7 @@ export function createDoorController(room, physics) {
   const doorDirection = new THREE.Vector3();
   const playerForward = new THREE.Vector3();
   const doorVelocity = new THREE.Vector3();
+  const doorMap = new Map();
   const doors = (room.doors ?? []).map((definition) => {
     definition.pivot.updateWorldMatrix(true, false);
     if (definition.doubleLeaf) {
@@ -33,7 +34,7 @@ export function createDoorController(room, physics) {
         );
         return { ...leafDef, body, collider };
       });
-      return {
+      const rec = {
         ...definition,
         leafEntries,
         body: leafEntries[0].body,
@@ -42,9 +43,58 @@ export function createDoorController(room, physics) {
         slide: 0,
         targetSlide: 0,
         paused: false,
+        statusOverride: null,
         motionStart: 0,
         motionTime: 0,
       };
+      doorMap.set(definition, rec);
+      return rec;
+    }
+    if (definition.isKeypad) {
+      const rec = {
+        ...definition,
+        body: null,
+        collider: null,
+        colliders: [],
+        slide: 0,
+        targetSlide: 0,
+        paused: false,
+        statusOverride: null,
+        motionStart: 0,
+        motionTime: 0,
+      };
+      doorMap.set(definition, rec);
+      return rec;
+    }
+    if (definition.verticalLift) {
+      definition.leaf.updateWorldMatrix(true, false);
+      definition.leaf.getWorldPosition(position);
+      definition.leaf.getWorldQuaternion(rotation);
+      const body = physics.world.createRigidBody(
+        RAPIER.RigidBodyDesc.kinematicPositionBased()
+          .setTranslation(position.x, position.y, position.z)
+          .setRotation({ x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w }),
+      );
+      const collider = physics.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(definition.width / 2, definition.thickness / 2, definition.depth / 2)
+          .setFriction(0.8),
+        body,
+      );
+      const rec = {
+        ...definition,
+        baseY: definition.leaf.position.y,
+        body,
+        collider,
+        colliders: [collider],
+        slide: 0,
+        targetSlide: 0,
+        paused: false,
+        statusOverride: null,
+        motionStart: 0,
+        motionTime: 0,
+      };
+      doorMap.set(definition, rec);
+      return rec;
     }
     definition.leaf.updateWorldMatrix(true, false);
     definition.leaf.getWorldPosition(position);
@@ -56,7 +106,7 @@ export function createDoorController(room, physics) {
         .setFriction(0.5),
       body,
     );
-    return {
+    const rec = {
       ...definition,
       body,
       collider,
@@ -64,9 +114,12 @@ export function createDoorController(room, physics) {
       slide: 0,
       targetSlide: 0,
       paused: false,
+      statusOverride: null,
       motionStart: 0,
       motionTime: 0,
     };
+    doorMap.set(definition, rec);
+    return rec;
   });
 
   function playerDoorFacing(door, playerPosition) {
@@ -78,6 +131,9 @@ export function createDoorController(room, physics) {
     const button = door.buttons.find(item => item.face === face);
     if (!button) return { distance: Infinity, facing: -1 };
     button.object.getWorldPosition(position);
+    if (Math.abs(position.y - playerPosition.y) > 2.2) {
+      return { distance: Infinity, facing: -1 };
+    }
     doorDirection.set(position.x - playerPosition.x, 0, position.z - playerPosition.z);
     const distance = doorDirection.length();
     if (distance === 0) {
@@ -92,8 +148,21 @@ export function createDoorController(room, physics) {
     return door.linkGroup ? doors.filter((item) => item.linkGroup === door.linkGroup) : [door];
   }
 
+  function getDoorRecord(doorOrDef) {
+    return doorMap.get(doorOrDef) ?? doorOrDef;
+  }
+
+  function getMaxSlide(door) {
+    return door.verticalLift
+      ? door.liftHeight
+      : (door.doubleLeaf
+        ? (door.leafWidth - DOOR_OPEN_TRAVEL)
+        : (door.width - DOOR_OPEN_TRAVEL));
+  }
+
   function isGroupBusy(door) {
-    return getLinkedDoors(door).some((item) => item.paused || item.slide !== item.targetSlide);
+    if (door.isBusy?.()) return true;
+    return getLinkedDoors(door).some((item) => item.paused || item.slide !== item.targetSlide || item.isBusy?.());
   }
 
   function findAvailableDoor(requireFacing = true) {
@@ -116,8 +185,9 @@ export function createDoorController(room, physics) {
 
   function updateDoorStatusLights(door) {
     if (!door.statusLights) return;
-    const moving = door.paused || door.slide !== door.targetSlide;
-    const isOpen = !moving && door.slide > 0.05;
+    const override = door.statusOverride;
+    const moving = override ? override === 'moving' : (door.paused || door.slide !== door.targetSlide);
+    const isOpen = override ? override === 'open' : (!moving && door.slide > 0.05);
     if (door.statusLights.closed) {
       door.statusLights.closed.emissiveIntensity = (!moving && !isOpen) ? 2.1 : 0.1;
     }
@@ -126,6 +196,12 @@ export function createDoorController(room, physics) {
     }
     if (door.statusLights.open) {
       door.statusLights.open.emissiveIntensity = isOpen ? 2.1 : 0.1;
+    }
+    if (door.statusLights.indicatorMat) {
+      const hex = moving ? 0x22c8ff : (isOpen ? 0x1ee082 : 0xff8811);
+      door.statusLights.indicatorMat.emissive.setHex(hex);
+      door.statusLights.indicatorMat.color.setHex(hex);
+      door.statusLights.indicatorMat.emissiveIntensity = 1.8;
     }
   }
 
@@ -147,6 +223,17 @@ export function createDoorController(room, physics) {
       updateDoorStatusLights(door);
       return;
     }
+    if (door.verticalLift) {
+      door.leaf.position.y = door.baseY + door.slide;
+      door.onSlide?.(door.slide, door.liftHeight);
+      door.pivot.updateWorldMatrix(true, true);
+      door.leaf.getWorldPosition(position);
+      door.leaf.getWorldQuaternion(rotation);
+      door.body.setNextKinematicTranslation(position);
+      door.body.setNextKinematicRotation(rotation);
+      updateDoorStatusLights(door);
+      return;
+    }
     door.leaf.position.z = door.width / 2 + door.slide * door.slideDirection;
     door.pivot.updateWorldMatrix(true, true);
     door.leaf.getWorldPosition(position);
@@ -156,19 +243,69 @@ export function createDoorController(room, physics) {
     updateDoorStatusLights(door);
   }
 
-  return {
+  const api = {
     doors,
     getAvailableDoor: findAvailableDoor,
     getNearbyDoor: () => findAvailableDoor(false),
+    setDoorTarget(doorDef, shouldOpen) {
+      const door = getDoorRecord(doorDef);
+      if (!door || door.isKeypad) return false;
+      const nextTarget = shouldOpen ? getMaxSlide(door) : 0;
+      if (door.targetSlide !== nextTarget || (shouldOpen && door.paused)) {
+        door.targetSlide = nextTarget;
+        door.motionStart = door.slide;
+        door.motionTime = 0;
+        if (shouldOpen) door.paused = false;
+        syncDoorBody(door);
+      }
+      return true;
+    },
+    setDoorImmediate(doorDef, shouldOpen) {
+      const door = getDoorRecord(doorDef);
+      if (!door || door.isKeypad) return false;
+      const next = shouldOpen ? getMaxSlide(door) : 0;
+      door.slide = next;
+      door.targetSlide = next;
+      door.paused = false;
+      door.motionStart = next;
+      door.motionTime = 0;
+      syncDoorBody(door);
+      return true;
+    },
+    getDoorState(doorDef) {
+      const door = getDoorRecord(doorDef);
+      if (!door) return { slide: 0, targetSlide: 0, maxSlide: 0, isClosed: true, isOpen: false, isMoving: false };
+      const maxSlide = getMaxSlide(door);
+      return {
+        slide: door.slide,
+        targetSlide: door.targetSlide,
+        maxSlide,
+        isClosed: door.slide <= 0.005 && door.targetSlide === 0 && !door.paused,
+        isOpen: door.slide >= maxSlide - 0.005 && door.targetSlide === maxSlide && !door.paused,
+        isMoving: door.paused || Math.abs(door.slide - door.targetSlide) > 0.005,
+      };
+    },
+    setDoorStatusOverride(doorDef, mode) {
+      const door = getDoorRecord(doorDef);
+      if (!door) return;
+      door.statusOverride = mode ?? null;
+      updateDoorStatusLights(door);
+    },
     interact(door = findAvailableDoor()) {
       if (!door || !doors.includes(door) || isGroupBusy(door)) {
         return false;
       }
+      if (door.isKeypad) {
+        door.onInteract?.();
+        return true;
+      }
+      if (door.onCustomInteract) {
+        door.onCustomInteract(api);
+        return true;
+      }
       const opening = door.targetSlide === 0;
       for (const targetDoor of getLinkedDoors(door)) {
-        const maxSlide = targetDoor.doubleLeaf
-          ? (targetDoor.leafWidth - DOOR_OPEN_TRAVEL)
-          : (targetDoor.width - DOOR_OPEN_TRAVEL);
+        const maxSlide = getMaxSlide(targetDoor);
         targetDoor.targetSlide = opening ? maxSlide : 0;
         targetDoor.motionStart = targetDoor.slide;
         targetDoor.motionTime = 0;
@@ -180,7 +317,27 @@ export function createDoorController(room, physics) {
         return;
       }
       for (const door of doors) {
-        const maxSlide = door.doubleLeaf ? (door.leafWidth - DOOR_OPEN_TRAVEL) : (door.width - DOOR_OPEN_TRAVEL);
+        if (door.isKeypad) {
+          continue;
+        }
+        if (door.verticalLift) {
+          if (door.slide === door.targetSlide) {
+            continue;
+          }
+          const distance = Math.abs(door.targetSlide - door.motionStart);
+          const speed = door.slideSpeed ?? 2.4;
+          const duration = distance * 4 / speed;
+          door.motionTime = Math.min(door.motionTime + deltaTime, duration);
+          const progress = duration > 0 ? door.motionTime / duration : 1;
+          const time = progress * 2;
+          const eased = time <= 1 ? time ** 4 / 2 : 1 - (2 - time) ** 4 / 2;
+          door.slide = progress === 1
+            ? door.targetSlide
+            : THREE.MathUtils.lerp(door.motionStart, door.targetSlide, eased);
+          syncDoorBody(door);
+          continue;
+        }
+        const maxSlide = getMaxSlide(door);
         if (door.paused || door.slide !== door.targetSlide) {
           const touching = door.colliders.some(doorCol =>
             physics.playerColliders.some(collider =>
@@ -250,7 +407,13 @@ export function createDoorController(room, physics) {
       }
     },
     syncVisuals() {
-      room.group.updateMatrixWorld(true);
+      for (const door of doors) {
+        if (door.isKeypad) continue;
+        if (door.paused || door.slide !== door.targetSlide) {
+          door.pivot.updateMatrixWorld(true);
+        }
+      }
     },
   };
+  return api;
 }

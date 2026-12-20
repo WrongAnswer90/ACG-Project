@@ -47,6 +47,7 @@ export function createPlayer() {
     rivet: rivetMaterial,
   });
   const body = bodyAssembly.group;
+  body.name = 'robot-body';
   body.scale.setScalar(BODY_SCALE);
   body.position.y = BODY_HEIGHT_OFFSET;
 
@@ -93,6 +94,7 @@ export function createPlayer() {
   player.userData.colliders = [...bodyAssembly.colliders, ...articulation.colliders];
   player.userData.updateButtonPress = articulation.updateButtonPress;
   player.userData.isButtonPressActive = () => articulation.buttonPressActive;
+  player.userData.isButtonPressAtMaxReach = () => articulation.buttonPressAtMaxReach;
   player.userData.setGrip = articulation.setGrip;
 
   const leftTrack = createTrack();

@@ -8,6 +8,9 @@ import {
   sampleWorldSpaceOil,
 } from '../models/createPbrMaterial.js';
 import { createDerelictRobot, createCorpseMaterials } from '../models/createDerelictRobot.js';
+// 机械深渊大厅暂存保留，当前启用北侧吊桥解谜房间
+// import { buildMachineryHall } from './createMachineryHall.js';
+import { buildDrawbridgePuzzleRoom } from './createDrawbridgePuzzleRoom.js';
 
 export function createIndustrialRoom() {
   const ROOM_ID = 'bay';
@@ -17,7 +20,7 @@ export function createIndustrialRoom() {
   const WALL_THICK = 0.4;
   const CATWALK_Y = 3.5;
   const TRENCH_DEPTH = 0.58;
-  const bounds = { minX: -HALF_W, maxX: HALF_W, minZ: -25.0, maxZ: HALF_D };
+  const bounds = { minX: -17.0, maxX: 17.0, minZ: -66.0, maxZ: HALF_D };
 
   const group = new THREE.Group();
   group.name = 'industrial-maintenance-bay';
@@ -25,6 +28,10 @@ export function createIndustrialRoom() {
   const occluders = [];
   const physicsShapes = [];
   const doors = [];
+  const kinematicPlatforms = [];
+  const breakableBarriers = [];
+  let onOpenKeypadCallback = null;
+  let onOpenElevatorCallback = null;
   const walls = [];
   const roomObjects = [];
   const dynamicProps = [];
@@ -43,11 +50,27 @@ export function createIndustrialRoom() {
   const floorMat = applyWorldSpaceRust(createRobotPbrMaterial('envFloorPlate'), {
     mode: 'floor',
     seed: rustSeed + 23.7,
-    rustScale: 0.4,
-    rustStrength: 1.25,
-    grimeStrength: 0.95,
+    rustScale: 0.78,
+    rustStrength: 0.85,
+    grimeStrength: 0,
   });
+  floorMat.roughness = 0.72;
+  const elevFloorMat = applyWorldSpaceRust(createRobotPbrMaterial('envFloorPlate'), {
+    mode: 'floor',
+    seed: rustSeed + 23.7,
+    rustScale: 0.78,
+    rustStrength: 0.85,
+    grimeStrength: 0,
+    useLocalSpace: true,
+  });
+  elevFloorMat.roughness = 0.72;
   const grateMat = createRobotPbrMaterial('envGrate');
+  const grateEdgeMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4046,
+    roughness: 0.78,
+    metalness: 0.72,
+    side: THREE.DoubleSide,
+  });
   const pipeMat = createRobotPbrMaterial('envPipeMetal');
   const pipeRustMat = createRobotPbrMaterial('gearRust2');
   const rustHeavyMat = createRobotPbrMaterial('gearRust2');
@@ -129,6 +152,11 @@ export function createIndustrialRoom() {
     metalness: 0.75,
   });
   const flickeringCabinetBeacons = [];
+  const buttonSpotLights = [];
+  let prevAirlockOpening = -1;
+  let prevPlayerX = NaN;
+  let prevPlayerY = NaN;
+  let prevPlayerZ = NaN;
 
   // 关键灯光与构造参数
   const ceilingLightIntensity = 150;
@@ -274,6 +302,129 @@ export function createIndustrialRoom() {
     return valve;
   }
 
+  /**
+   * 构造真正带薄厚度与每个孔洞竖直内壁的 3D 镂空网格铁板（顶面 + 底面 + 合并内壁与外侧边壁）。
+   * 局部空间覆盖 x ∈ [-w/2, w/2], z ∈ [-d/2, d/2], y ∈ [-thickness, 0]。
+   */
+  function buildExtrudedGrateGroup(width, depth, tileSize = 1.6, thickness = 0.022, {
+    castShadow = false,
+    receiveShadow = true,
+  } = {}) {
+    const grateGroup = new THREE.Group();
+    const tileW = width / tileSize;
+    const tileD = depth / tileSize;
+
+    const topGeo = new THREE.PlaneGeometry(width, depth);
+    const uv = topGeo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getX(i) * tileW, uv.getY(i) * tileD);
+    }
+    uv.needsUpdate = true;
+
+    const topMesh = new THREE.Mesh(topGeo, grateMat);
+    topMesh.rotation.x = -Math.PI / 2;
+    topMesh.castShadow = castShadow;
+    topMesh.receiveShadow = receiveShadow;
+    grateGroup.add(topMesh);
+
+    const botMesh = new THREE.Mesh(topGeo.clone(), grateMat);
+    botMesh.rotation.x = -Math.PI / 2;
+    botMesh.position.y = -thickness;
+    botMesh.receiveShadow = receiveShadow;
+    grateGroup.add(botMesh);
+
+    // 与 env_grate_alpha.png (512x512, 8x8 孔阵) 逐格实测严格对齐的孔洞边界
+    // 首尾两格 (0, 7) 外框比内部格厚 4px（14..53 / 458..497 vs 74..117），各向实心唇口内嵌 0.5px 消除细缝
+    const TILE_HOLE_SPANS = [
+      [13.5 / 512, 54.5 / 512],
+      [73.5 / 512, 118.5 / 512],
+      [137.5 / 512, 182.5 / 512],
+      [201.5 / 512, 246.5 / 512],
+      [265.5 / 512, 310.5 / 512],
+      [329.5 / 512, 374.5 / 512],
+      [393.5 / 512, 438.5 / 512],
+      [457.5 / 512, 498.5 / 512],
+    ];
+    const CELLS_PER_TILE = 8;
+    const pitch = tileSize / CELLS_PER_TILE;
+    const halfW = width / 2;
+    const halfD = depth / 2;
+    const EPS = 1e-4;
+
+    const positions = [];
+    const normals = [];
+    const indices = [];
+
+    const pushQuad = (ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, nx, ny, nz) => {
+      const base = positions.length / 3;
+      positions.push(
+        ax, ay, az,
+        bx, by, bz,
+        cx, cy, cz,
+        dx, dy, dz,
+      );
+      normals.push(
+        nx, ny, nz,
+        nx, ny, nz,
+        nx, ny, nz,
+        nx, ny, nz,
+      );
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+
+    const maxI = Math.ceil(width / pitch);
+    const maxJ = Math.ceil(depth / pitch);
+    for (let i = 0; i < maxI; i++) {
+      const ti = Math.floor(i / CELLS_PER_TILE);
+      const ci = i % CELLS_PER_TILE;
+      const hx0 = -halfW + (ti + TILE_HOLE_SPANS[ci][0]) * tileSize;
+      const hx1 = -halfW + (ti + TILE_HOLE_SPANS[ci][1]) * tileSize;
+      const cx0 = Math.max(-halfW, hx0);
+      const cx1 = Math.min(halfW, hx1);
+      if (cx1 <= cx0 + EPS) continue;
+
+      for (let j = 0; j < maxJ; j++) {
+        const tj = Math.floor(j / CELLS_PER_TILE);
+        const cj = j % CELLS_PER_TILE;
+        const hzHi = halfD - (tj + TILE_HOLE_SPANS[cj][0]) * tileSize;
+        const hzLo = halfD - (tj + TILE_HOLE_SPANS[cj][1]) * tileSize;
+        const cz0 = Math.max(-halfD, hzLo);
+        const cz1 = Math.min(halfD, hzHi);
+        if (cz1 <= cz0 + EPS) continue;
+
+        if (hx0 > -halfW + EPS && hx0 < halfW - EPS) {
+          pushQuad(hx0, 0, cz0, hx0, 0, cz1, hx0, -thickness, cz1, hx0, -thickness, cz0, 1, 0, 0);
+        }
+        if (hx1 > -halfW + EPS && hx1 < halfW - EPS) {
+          pushQuad(hx1, 0, cz1, hx1, 0, cz0, hx1, -thickness, cz0, hx1, -thickness, cz1, -1, 0, 0);
+        }
+        if (hzLo > -halfD + EPS && hzLo < halfD - EPS) {
+          pushQuad(cx1, 0, hzLo, cx0, 0, hzLo, cx0, -thickness, hzLo, cx1, -thickness, hzLo, 0, 0, 1);
+        }
+        if (hzHi > -halfD + EPS && hzHi < halfD - EPS) {
+          pushQuad(cx0, 0, hzHi, cx1, 0, hzHi, cx1, -thickness, hzHi, cx0, -thickness, hzHi, 0, 0, -1);
+        }
+      }
+    }
+
+    // 4 条外围竖直封边
+    pushQuad(-halfW, 0, halfD, -halfW, 0, -halfD, -halfW, -thickness, -halfD, -halfW, -thickness, halfD, -1, 0, 0);
+    pushQuad(halfW, 0, -halfD, halfW, 0, halfD, halfW, -thickness, halfD, halfW, -thickness, -halfD, 1, 0, 0);
+    pushQuad(-halfW, 0, -halfD, halfW, 0, -halfD, halfW, -thickness, -halfD, -halfW, -thickness, -halfD, 0, 0, -1);
+    pushQuad(halfW, 0, halfD, -halfW, 0, halfD, -halfW, -thickness, halfD, halfW, -thickness, halfD, 0, 0, 1);
+
+    const wallsGeo = new THREE.BufferGeometry();
+    wallsGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    wallsGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    wallsGeo.setIndex(indices);
+    const wallsMesh = new THREE.Mesh(wallsGeo, grateEdgeMat);
+    wallsMesh.castShadow = castShadow;
+    wallsMesh.receiveShadow = receiveShadow;
+    grateGroup.add(wallsMesh);
+
+    return { group: grateGroup, topMesh, botMesh, wallsMesh };
+  }
+
   function addGratePanel(name, x, y, z, width, depth, tileSize = 1.6, {
     castShadow = false,
     receiveShadow = true,
@@ -284,35 +435,31 @@ export function createIndustrialRoom() {
     panelGroup.name = name;
     panelGroup.position.set(x, y, z);
 
-    const geo = new THREE.PlaneGeometry(width, depth);
-    const uv = geo.attributes.uv;
-    for (let i = 0; i < uv.count; i++) {
-      uv.setXY(i, uv.getX(i) * (width / tileSize), uv.getY(i) * (depth / tileSize));
-    }
-    uv.needsUpdate = true;
-
-    const plane = new THREE.Mesh(geo, grateMat);
-    plane.rotation.x = -Math.PI / 2;
-    plane.castShadow = castShadow;
-    plane.receiveShadow = receiveShadow;
-    panelGroup.add(plane);
-    if (occlude) occluders.push(plane);
+    const { group: grateMeshGroup, topMesh } = buildExtrudedGrateGroup(
+      width,
+      depth,
+      tileSize,
+      0.022,
+      { castShadow, receiveShadow },
+    );
+    panelGroup.add(grateMeshGroup);
+    if (occlude) occluders.push(topMesh);
 
     if (withFrame) {
       const frameT = 0.045;
-      const frameH = 0.014;
+      const frameH = 0.024;
       const barLongGeo = createBoxGeometryWithWorldUV(width, frameH, frameT, 0.6);
       const barSideGeo = createBoxGeometryWithWorldUV(frameT, frameH, Math.max(0.02, depth - frameT * 2), 0.6);
       for (const sz of [-1, 1]) {
         const bar = new THREE.Mesh(barLongGeo, darkSteelMat);
-        bar.position.set(0, -frameH / 2 - 0.002, sz * (depth / 2 - frameT / 2));
+        bar.position.set(0, -frameH / 2 + 0.002, sz * (depth / 2 - frameT / 2));
         bar.receiveShadow = true;
         panelGroup.add(bar);
         if (occlude) occluders.push(bar);
       }
       for (const sx of [-1, 1]) {
         const bar = new THREE.Mesh(barSideGeo, darkSteelMat);
-        bar.position.set(sx * (width / 2 - frameT / 2), -frameH / 2 - 0.002, 0);
+        bar.position.set(sx * (width / 2 - frameT / 2), -frameH / 2 + 0.002, 0);
         bar.receiveShadow = true;
         panelGroup.add(bar);
         if (occlude) occluders.push(bar);
@@ -330,17 +477,17 @@ export function createIndustrialRoom() {
     screen.position.set(...position);
     screen.rotation.y = rotationY;
 
-    const geo = new THREE.PlaneGeometry(width, height);
-    const uv = geo.attributes.uv;
-    for (let i = 0; i < uv.count; i++) {
-      uv.setXY(i, uv.getX(i) * (width / 1.15), uv.getY(i) * (height / 1.15));
-    }
-    uv.needsUpdate = true;
-    const mesh = new THREE.Mesh(geo, grateMat);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    screen.add(mesh);
-    occluders.push(mesh);
+    const { group: grateMeshGroup, topMesh } = buildExtrudedGrateGroup(
+      width,
+      height,
+      1.15,
+      0.022,
+      { castShadow: true, receiveShadow: true },
+    );
+    grateMeshGroup.rotation.x = Math.PI / 2;
+    grateMeshGroup.position.z = 0.011;
+    screen.add(grateMeshGroup);
+    occluders.push(topMesh);
 
     const frameT = 0.055;
     const frameD = 0.05;
@@ -521,6 +668,9 @@ export function createIndustrialRoom() {
   // 防爆门后方的双门气闸通道 (z ∈ [-13.00, -9.58]) + 第二间北侧扩展舱室 (z ∈ [-25.0, -13.58])
   const airlockFloor = addStructuralBox('airlock-floor', [5.8, 0.06, 4.58], [0, -0.03, -11.29], floorMat, 2.25, { occlude: true, castShadow: false });
   applyFloorWorldUV(airlockFloor.geometry, 0, -11.29, 2.25);
+  // 显式为房间 1 与北侧气闸添加物理地板碰撞盒（已关闭全局默认 60×60 虚空地板，确保吊桥坑位真实镂空）
+  addColliderBox([0, -0.15, 0], [HALF_W * 2, 0.3, HALF_D * 2], 'platform');
+  addColliderBox([0, -0.15, -11.29], [6.0, 0.3, 4.58], 'platform');
   // 双门凹槽钢制门槛压板，收口地板与门缝接缝
   addStructuralBox('airlock-threshold-sill-1', [4.64, 0.008, 0.58], [0, 0.003, -9.29], darkSteelMat, 1.4, { castShadow: false });
   addStructuralBox('airlock-threshold-sill-2', [4.64, 0.008, 0.58], [0, 0.003, -13.29], darkSteelMat, 1.4, { castShadow: false });
@@ -532,17 +682,19 @@ export function createIndustrialRoom() {
     color: 0x82919a, emissive: 0xdcefff, emissiveIntensity: 0, roughness: 0.38,
   });
   for (const z of [-10.54, -12.04]) {
-    addStructuralBox(`airlock-lamp-housing-${z}`, [3.6, 0.16, 0.46],
-      [0, 4.12, z], darkSteelMat, 1.2);
-    addStructuralBox(`airlock-lamp-panel-${z}`, [3.36, 0.09, 0.32],
-      [0, 3.995, z], airlockLens, 1.2, { castShadow: false });
+    addStructuralBox(`airlock-lamp-housing-${z}`, [3.6, 0.03, 0.46],
+      [0, 4.205, z], darkSteelMat, 1.2);
+    addStructuralBox(`airlock-lamp-panel-${z}`, [3.36, 0.02, 0.32],
+      [0, 4.198, z], airlockLens, 1.2, { castShadow: false });
   }
-  const airlockWorkLight = new THREE.SpotLight(0xdcefff, 0, 8, Math.PI / 3, 0.5, 2);
+  const airlockWorkLight = new THREE.SpotLight(0xdcefff, 0, 6.2, Math.PI / 5.2, 0.72, 2);
   airlockWorkLight.name = 'airlock-work-light';
-  airlockWorkLight.position.set(0, 3.9, -11.29);
+  airlockWorkLight.position.set(0, 4.12, -11.29);
   airlockWorkLight.target.position.set(0, 0, -11.29);
-  airlockWorkLight.castShadow = true;
-  airlockWorkLight.shadow.mapSize.set(1024, 1024);
+  airlockWorkLight.castShadow = false;
+  airlockWorkLight.shadow.mapSize.set(512, 512);
+  airlockWorkLight.shadow.autoUpdate = false;
+  airlockWorkLight.shadow.needsUpdate = false;
   airlockWorkLight.shadow.camera.near = 0.2;
   airlockWorkLight.shadow.camera.far = 8;
   airlockWorkLight.shadow.normalBias = 0.012;
@@ -560,13 +712,7 @@ export function createIndustrialRoom() {
   addStructuralBox('wall-room2-south-lintel', [4.6, HEIGHT - 4.0, 0.58],
     [0, 5.7, -13.29], wallMat, 3.4, { occlude: true, collide: true, isWall: true });
 
-  // 北侧第二房间外壳 (x ∈ [-9, 9], z ∈ [-25.0, -13.58])
-  const room2Floor = addStructuralBox('room2-floor', [18.0, 0.06, 11.42], [0, -0.03, -19.29], floorMat, 2.25, { occlude: true, castShadow: false });
-  applyFloorWorldUV(room2Floor.geometry, 0, -19.29, 2.25);
-  addStructuralBox('room2-ceiling', [18.8, WALL_THICK, 11.82], [0, HEIGHT + WALL_THICK / 2, -19.29], darkSteelMat, 3.2, { occlude: true, isWall: true });
-  addStructuralBox('room2-wall-north', [18.8, HEIGHT, WALL_THICK], [0, HEIGHT / 2, -25.2], wallMat, 3.4, { occlude: true, collide: true, isWall: true });
-  addStructuralBox('room2-wall-west', [WALL_THICK, HEIGHT, 11.42], [-9.2, HEIGHT / 2, -19.29], wallMat, 3.4, { occlude: true, collide: true, isWall: true });
-  addStructuralBox('room2-wall-east', [WALL_THICK, HEIGHT, 11.42], [9.2, HEIGHT / 2, -19.29], wallMat, 3.4, { occlude: true, collide: true, isWall: true });
+  // 北侧第二房间已切换为吊桥解谜房间（见 buildLinkedAirlockGate 之后；机械深渊大厅暂存在 createMachineryHall.js）
   addStructuralBox('wall-south', [HALF_W * 2 + WALL_THICK * 2, HEIGHT, WALL_THICK],
     [0, HEIGHT / 2, HALF_D + WALL_THICK / 2], wallMat, 3.4, { occlude: true, collide: true, isWall: true });
   addStructuralBox('wall-west', [WALL_THICK, HEIGHT, HALF_D * 2],
@@ -1076,6 +1222,9 @@ export function createIndustrialRoom() {
     facingSign = 1,
     linkGroup = 'bay-north-airlock',
     consoleOffsetX = -3.15,
+    withButtonLamp = true,
+    onCustomInteract = null,
+    isBusy = null,
   }) {
     const gateW = 4.6;
     const gateH = 4.0;
@@ -1359,50 +1508,56 @@ export function createIndustrialRoom() {
     buttonGroup.add(buttonCap);
     consoleGroup.add(buttonGroup);
 
-    // 按钮旁专用鹅颈小照明灯（清晰照亮按钮）
-    const lampArmCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(consoleX + 0.14, 1.48, consoleZ - 0.04),
-      new THREE.Vector3(consoleX + 0.18, 1.72, consoleZ + 0.04),
-      new THREE.Vector3(consoleX + 0.13, 1.76, consoleZ + 0.28),
-    ]);
-    const lampArm = new THREE.Mesh(
-      applyTriplanarUV(new THREE.TubeGeometry(lampArmCurve, 12, 0.014, 8, false), 0.25),
-      darkSteelMat,
-    );
-    lampArm.castShadow = true;
-    consoleGroup.add(lampArm);
+    // 按钮旁专用鹅颈小照明灯（清晰照亮按钮，可通过 withButtonLamp 关闭）
+    if (withButtonLamp) {
+      const lampArmCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(consoleX + 0.14, 1.48, consoleZ - 0.04),
+        new THREE.Vector3(consoleX + 0.18, 1.72, consoleZ + 0.04),
+        new THREE.Vector3(consoleX + 0.13, 1.76, consoleZ + 0.28),
+      ]);
+      const lampArm = new THREE.Mesh(
+        applyTriplanarUV(new THREE.TubeGeometry(lampArmCurve, 12, 0.014, 8, false), 0.25),
+        darkSteelMat,
+      );
+      lampArm.castShadow = true;
+      consoleGroup.add(lampArm);
 
-    const btnLampHead = new THREE.Group();
-    btnLampHead.position.set(consoleX + 0.13, 1.74, consoleZ + 0.28);
-    btnLampHead.lookAt(consoleX, 1.24, consoleZ + 0.18);
-    const btnShadeMat = darkSteelMat.clone();
-    btnShadeMat.side = THREE.DoubleSide;
-    const btnShade = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.095, 0.11, 16, 1, true), btnShadeMat);
-    btnShade.rotation.x = Math.PI / 2;
-    const btnBulb = new THREE.Mesh(
-      new THREE.SphereGeometry(0.038, 12, 10),
-      new THREE.MeshBasicMaterial({ color: 0xffebd0 }),
-    );
-    btnBulb.position.z = 0.025;
-    const btnCage = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.006, 6, 16), trimSteelMat);
-    btnCage.position.z = 0.055;
-    btnLampHead.add(btnShade, btnBulb, btnCage);
-    consoleGroup.add(btnLampHead);
+      const btnLampHead = new THREE.Group();
+      btnLampHead.name = 'button-lamp-head';
+      btnLampHead.position.set(consoleX + 0.13, 1.74, consoleZ + 0.28);
+      btnLampHead.lookAt(consoleX, 1.24, consoleZ + 0.18);
+      const btnShadeMat = darkSteelMat.clone();
+      btnShadeMat.side = THREE.DoubleSide;
+      const btnShade = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.095, 0.11, 16, 1, true), btnShadeMat);
+      btnShade.rotation.x = Math.PI / 2;
+      const btnBulb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.038, 12, 10),
+        new THREE.MeshBasicMaterial({ color: 0xffebd0 }),
+      );
+      btnBulb.position.z = 0.025;
+      const btnCage = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.006, 6, 16), trimSteelMat);
+      btnCage.position.z = 0.055;
+      btnLampHead.add(btnShade, btnBulb, btnCage);
+      consoleGroup.add(btnLampHead);
 
-    const buttonSpotLight = new THREE.SpotLight(0xffe6bd, 24, 5.2, Math.PI / 3.0, 0.68, 1.9);
-    buttonSpotLight.position.set(consoleX + 0.13, 1.70, consoleZ + 0.28);
-    buttonSpotLight.target.position.set(consoleX, 1.24, consoleZ + 0.18);
-    buttonSpotLight.castShadow = true;
-    buttonSpotLight.shadow.mapSize.set(512, 512);
-    buttonSpotLight.shadow.camera.near = 0.15;
-    buttonSpotLight.shadow.camera.far = 5.2;
-    buttonSpotLight.shadow.bias = -0.0004;
-    buttonSpotLight.shadow.normalBias = 0.02;
-    gateRoot.add(buttonSpotLight, buttonSpotLight.target);
-
-    const buttonFillLight = new THREE.PointLight(0xffdfad, 1.8, 1.6, 2.0);
-    buttonFillLight.position.set(consoleX, 1.38, consoleZ + 0.3);
-    gateRoot.add(buttonFillLight);
+      const buttonSpotLight = new THREE.SpotLight(0xffe6bd, 22, 3.2, Math.PI / 3.8, 0.65, 2.0);
+      buttonSpotLight.position.set(consoleX + 0.13, 1.70, consoleZ + 0.28);
+      buttonSpotLight.target.position.set(consoleX, 1.24, consoleZ + 0.18);
+      buttonSpotLight.castShadow = false;
+      buttonSpotLight.shadow.mapSize.set(512, 512);
+      buttonSpotLight.shadow.autoUpdate = false;
+      buttonSpotLight.shadow.needsUpdate = false;
+      buttonSpotLights.push({
+        light: buttonSpotLight,
+        x: facingSign * consoleX,
+        z: wallFaceZ + facingSign * consoleZ,
+      });
+      buttonSpotLight.shadow.camera.near = 0.15;
+      buttonSpotLight.shadow.camera.far = 3.2;
+      buttonSpotLight.shadow.bias = -0.0002;
+      buttonSpotLight.shadow.normalBias = 0.004;
+      gateRoot.add(buttonSpotLight, buttonSpotLight.target);
+    }
 
     addColliderBox(
       [facingSign * consoleX, 0.72, wallFaceZ + facingSign * (consoleZ - 0.1)],
@@ -1412,7 +1567,7 @@ export function createIndustrialRoom() {
     group.add(gateRoot);
     roomObjects.push({ object: gateRoot, roomId: ROOM_ID });
 
-    doors.push({
+    const doorDef = {
       pivot: gatePivot,
       leaf: gatePivot,
       doubleLeaf: true,
@@ -1425,9 +1580,11 @@ export function createIndustrialRoom() {
       singleFace: facingSign,
       linkGroup,
       wallHalfThickness: 0.54,
-      slideSpeed: 1.5,
+      slideSpeed: 3.6,
       wheel: gateWheel,
       statusLights,
+      onCustomInteract,
+      isBusy,
       buttons: [
         {
           face: facingSign,
@@ -1438,7 +1595,9 @@ export function createIndustrialRoom() {
           pressSign: 1,
         },
       ],
-    });
+    };
+    doors.push(doorDef);
+    return doorDef;
   }
 
   // 房间 1 北门（朝 +Z）与房间 2 南门（朝 -Z）共用同一 linkGroup，按任一侧按钮两门同步开闭
@@ -1455,6 +1614,43 @@ export function createIndustrialRoom() {
     wallFaceZ: -13.58,
     facingSign: -1,
     linkGroup: 'bay-north-airlock',
+    withButtonLamp: false,
+  });
+
+  // 北侧吊桥解谜房间（Room 2）+ 出口双层气闸门 + 空占位房间 3
+  const puzzleRoom = buildDrawbridgePuzzleRoom({
+    group,
+    occluders,
+    physicsShapes,
+    roomObjects,
+    walls,
+    doors,
+    kinematicPlatforms,
+    breakableBarriers,
+    roomId: ROOM_ID,
+    materials: {
+      wallMat,
+      floorMat,
+      elevFloorMat,
+      grateMat,
+      pipeMat,
+      pipeRustMat,
+      rustHeavyMat,
+      rustDarkMat,
+      darkSteelMat,
+      trimSteelMat,
+      ochreMat,
+      rivetMat,
+    },
+    helpers: {
+      applyFloorWorldUV,
+      addColliderBox,
+      buildLinkedAirlockGate,
+      createSocketRivetGeometry,
+      buildExtrudedGrateGroup,
+      onOpenKeypad: () => onOpenKeypadCallback?.(),
+      onOpenElevator: () => onOpenElevatorCallback?.(),
+    },
   });
 
   // ------------------------------------------------------------
@@ -1784,54 +1980,41 @@ export function createIndustrialRoom() {
   // 10. 昏暗、破损闪烁的应急照明系统
   // ------------------------------------------------------------
   let dyingSpot = null;
-  function addCeilingLamp(x, z, lampMode = 'dead', tiltZ = 0) {
+  let standbySpot = null;
+  function addCeilingLamp(x, z, lampMode = 'dead') {
     const fixture = new THREE.Group();
     fixture.name = `industrial-lamp-${x}-${z}`;
-    fixture.position.set(x, HEIGHT - 0.52, z);
-    fixture.rotation.z = tiltZ;
+    fixture.position.set(x, HEIGHT, z);
 
-    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.56, 8), rustDarkMat);
-    rod.position.y = 0.28;
-    const canopy = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 0.1, 12), rustDarkMat);
-    canopy.position.y = 0.05;
-    const shade = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.16, 0.44, 0.24, 16, 1, true),
-      rustHeavyMat,
+    // 嵌入式平齐顶灯面板（无吊杆/灯罩凸出，避免相机扫过天花板产生白色突变）
+    const bezel = new THREE.Mesh(
+      createBoxGeometryWithWorldUV(1.12, 0.03, 1.12, 1.2),
+      darkSteelMat,
     );
-    shade.material = rustHeavyMat.clone();
-    shade.material.side = THREE.DoubleSide;
-    shade.position.y = -0.1;
-
+    bezel.position.y = 0.007;
     const bulbMat = lampMode === 'flicker'
       ? dyingBulbMat
       : (lampMode === 'standby' ? standbyBulbMat : (lampMode === 'dock' ? dockBulbMat : deadBulbMat));
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 14, 10), bulbMat);
-    bulb.position.y = -0.16;
+    const diffuser = new THREE.Mesh(
+      new THREE.BoxGeometry(0.92, 0.02, 0.92),
+      bulbMat,
+    );
+    diffuser.name = `industrial-lamp-diffuser-${x}-${z}`;
+    diffuser.position.y = 0.001;
+    const barX = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.008, 0.026), darkSteelMat);
+    barX.position.y = -0.009;
+    const barZ = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.008, 0.94), darkSteelMat);
+    barZ.position.y = -0.009;
 
-    const cageRing = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.012, 8, 18), rustDarkMat);
-    cageRing.rotation.x = Math.PI / 2;
-    cageRing.position.y = -0.24;
-
-    fixture.add(rod, canopy, shade, bulb, cageRing);
-    if (lampMode === 'dead') {
-      const snappedWire = new THREE.Mesh(
-        new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
-          new THREE.Vector3(0.08, 0.48, 0),
-          new THREE.Vector3(0.18, 0.12, 0.08),
-          new THREE.Vector3(0.22, -0.36, 0.04),
-        ]), 10, 0.012, 6, false),
-        darkSteelMat,
-      );
-      fixture.add(snappedWire);
-    }
+    fixture.add(bezel, diffuser, barX, barZ);
     group.add(fixture);
     roomObjects.push({ object: fixture, roomId: ROOM_ID });
 
     if (lampMode === 'flicker') {
       const spot = new THREE.SpotLight(0xffe1b8, 42, 18, Math.PI / 2.5, 0.65, 2.0);
-      spot.position.set(x, HEIGHT - 0.72, z);
+      spot.position.set(x, HEIGHT - 0.08, z);
       spot.target.position.set(x, 0, z);
-      spot.castShadow = true;
+      spot.castShadow = false;
       spot.shadow.mapSize.set(1024, 1024);
       spot.shadow.camera.near = 0.4;
       spot.shadow.camera.far = 18;
@@ -1841,50 +2024,50 @@ export function createIndustrialRoom() {
       dyingSpot = spot;
     } else if (lampMode === 'standby') {
       const spot = new THREE.SpotLight(0xd9e8f2, 34, 17, Math.PI / 2.6, 0.68, 2.0);
-      spot.position.set(x, HEIGHT - 0.72, z);
+      spot.position.set(x, HEIGHT - 0.08, z);
       spot.target.position.set(x, 0, z);
-      spot.castShadow = true;
+      spot.castShadow = false;
       spot.shadow.mapSize.set(1024, 1024);
       spot.shadow.camera.near = 0.4;
       spot.shadow.camera.far = 17;
       spot.shadow.bias = -0.0002;
       spot.shadow.normalBias = 0.02;
       group.add(spot, spot.target);
+      standbySpot = spot;
     }
   }
 
-  addCeilingLamp(-3.8, -3.5, 'dead', 0.28);
-  addCeilingLamp(3.8, 3.5, 'dead', -0.26);
-  addCeilingLamp(3.8, -3.5, 'flicker', 0.06);
-  addCeilingLamp(-3.8, 3.5, 'standby', -0.04);
-  // 北侧第二房间基础照明
-  addCeilingLamp(-3.2, -18.5, 'standby', 0);
-  addCeilingLamp(3.2, -18.5, 'standby', 0);
+  addCeilingLamp(-3.8, -3.5, 'dead');
+  addCeilingLamp(3.8, 3.5, 'dead');
+  addCeilingLamp(3.8, -3.5, 'flicker');
+  addCeilingLamp(-3.8, 3.5, 'standby');
 
-  // 充电桩正上方暖色应急聚光灯（照亮苏醒的主角，四周保持昏暗）
-  addCeilingLamp(0, 5.1, 'dock', 0);
+  // 充电桩正上方嵌入式暖色应急聚光灯（照亮苏醒的主角，四周保持昏暗）
+  addCeilingLamp(0, 5.1, 'dock');
   const dockSpot = new THREE.SpotLight(0xffd39a, 85, 14, Math.PI / 3.4, 0.7, 2.0);
-  dockSpot.position.set(0, 6.2, 5.1);
+  dockSpot.position.set(0, HEIGHT - 0.08, 5.1);
   dockSpot.target.position.set(0, 0.4, 4.6);
-  dockSpot.castShadow = true;
-  dockSpot.shadow.mapSize.set(2048, 2048);
+  dockSpot.castShadow = false;
+  dockSpot.shadow.mapSize.set(1024, 1024);
+  dockSpot.shadow.autoUpdate = false;
+  dockSpot.shadow.needsUpdate = false;
   dockSpot.shadow.camera.near = 0.4;
   dockSpot.shadow.camera.far = 14;
   dockSpot.shadow.bias = -0.0002;
   dockSpot.shadow.normalBias = 0.02;
   group.add(dockSpot, dockSpot.target);
 
-  // 适度提亮的昏暗环境补光与局部警示点光
-  const hemiLight = new THREE.HemisphereLight(0x4b6073, 0x332014, 0.5);
+  // 昏暗环境补光（Room 1 压低至 0.22，B1 电梯内提亮至 0.72）
+  const hemiLight = new THREE.HemisphereLight(0x4b6073, 0x332014, 0.22);
+  const b1HemiSky = new THREE.Color(0x4b6073);
+  const f1HemiSky = new THREE.Color(0xf8fbff);
+  const elevHemiSky = new THREE.Color(0xc2d6ea);
+  const b1HemiGround = new THREE.Color(0x332014);
+  const f1HemiGround = new THREE.Color(0xdbe5ef);
+  const elevHemiGround = new THREE.Color(0x606c78);
+  const tmpHemiSky = new THREE.Color();
+  const tmpHemiGround = new THREE.Color();
   group.add(hemiLight);
-
-  const gateBeaconLight = new THREE.PointLight(0xff7d29, 5, 11, 2);
-  gateBeaconLight.position.set(0, 3.2, -7.8);
-  group.add(gateBeaconLight);
-
-  const dockLight = new THREE.PointLight(0xffb454, 4.5, 6, 2);
-  dockLight.position.set(0, 1.8, 5.3);
-  group.add(dockLight);
 
   void ceilingLightIntensity;
   void ceilingLightDistance;
@@ -1941,10 +2124,10 @@ export function createIndustrialRoom() {
   const wireGeo = applyTriplanarUV(new THREE.TubeGeometry(wireCurve, 10, 0.004, 8, false), 0.06);
   const wireTipGeo = applyTriplanarUV(new THREE.CylinderGeometry(0.002, 0.0032, 0.012, 8), 0.04);
 
-  function createBatteryPickup(id, x, z) {
+  function createBatteryPickup(id, x, z, floorY = 0) {
     const pickupBattery = new THREE.Group();
     pickupBattery.name = id;
-    pickupBattery.position.set(x, batH / 2 + 0.002, z);
+    pickupBattery.position.set(x, floorY + batH / 2 + 0.002, z);
 
     const batteryShell = new THREE.Mesh(shellGeo, batteryBodyMat);
     batteryShell.castShadow = true;
@@ -1999,11 +2182,14 @@ export function createIndustrialRoom() {
   }
 
   const pickups = [
-    createBatteryPickup('bay-battery-near', -2.0, 1.3),
+    createBatteryPickup('bay-battery-near', 0.35, 2.55, 0),
+    // 第二个房间出口平台西延地板下方两个远角隐藏电池（y = -1.8，从上方看不到 Q 提示）
+    createBatteryPickup('puzzle-pit-battery-nw', -11.2, -32.4, -1.8),
+    createBatteryPickup('puzzle-pit-battery-sw', -11.2, -26.4, -1.8),
   ];
 
   // 动态灯光闪烁与充电桩状态驱动
-  function update(timeSec = 0, _deltaTime = 0, state = {}) {
+  function update(timeSec = 0, deltaTime = 0, state = {}) {
     // 跟随实际开度，防夹暂停或回弹时仍与门板同步。
     let opening = 0;
     for (const door of doors) {
@@ -2011,10 +2197,50 @@ export function createIndustrialRoom() {
       const left = door.leaves[0];
       opening = Math.max(opening, left.baseX - left.mesh.position.x);
     }
-    const brightness = THREE.MathUtils.smoothstep(opening, 0, 0.12);
-    airlockLens.emissiveIntensity = 4 * brightness;
-    airlockWorkLight.intensity = 140 * brightness;
-    airlockWorkLight.shadow.autoUpdate = brightness > 0;
+    const brightness = THREE.MathUtils.smoothstep(opening, 0.05, 1.85);
+    airlockLens.emissiveIntensity = 2.5 * brightness;
+    airlockWorkLight.intensity = 45 * brightness;
+
+    // 静态阴影缓存：仅当主角或门在对应灯光影响范围内变化时按需重绘阴影贴图
+    const pPos = state.playerPosition;
+    const hasPos = Boolean(pPos);
+    const playerMoved = Boolean(state.wakeUpActive)
+      || Boolean(state.playerActive)
+      || (hasPos && (
+        Number.isNaN(prevPlayerX)
+        || Math.abs(pPos.x - prevPlayerX) > 1e-4
+        || Math.abs(pPos.y - prevPlayerY) > 1e-4
+        || Math.abs(pPos.z - prevPlayerZ) > 1e-4
+      ));
+    if (hasPos) {
+      prevPlayerX = pPos.x;
+      prevPlayerY = pPos.y;
+      prevPlayerZ = pPos.z;
+    }
+
+    const airlockDoorChanged = prevAirlockOpening < 0 || Math.abs(opening - prevAirlockOpening) > 1e-4;
+    prevAirlockOpening = opening;
+    if (airlockDoorChanged) {
+      if (airlockWorkLight.castShadow) airlockWorkLight.shadow.needsUpdate = true;
+      for (const entry of buttonSpotLights) {
+        if (entry.light.castShadow) entry.light.shadow.needsUpdate = true;
+      }
+    } else if (brightness > 0 && playerMoved && hasPos) {
+      if (airlockWorkLight.castShadow && Math.hypot(pPos.x, pPos.z - (-11.29)) <= 6.5) {
+        airlockWorkLight.shadow.needsUpdate = true;
+      }
+    }
+
+    if (playerMoved && hasPos) {
+      if (dockSpot.castShadow && Math.hypot(pPos.x, pPos.z - 5.1) <= 14.0) {
+        dockSpot.shadow.needsUpdate = true;
+      }
+      for (const entry of buttonSpotLights) {
+        if (entry.light.castShadow && Math.hypot(pPos.x - entry.x, pPos.z - entry.z) <= 4.8) {
+          entry.light.shadow.needsUpdate = true;
+        }
+      }
+    }
 
     // 破损吊灯间歇性抽搐闪烁
     const wave = Math.sin(timeSec * 21.7) * Math.sin(timeSec * 7.3 + 0.9);
@@ -2027,7 +2253,21 @@ export function createIndustrialRoom() {
     // 防爆门警示灯缓慢呼吸
     const gatePulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(timeSec * 1.6));
     amberBeaconMat.emissiveIntensity = 0.5 + 0.95 * gatePulse;
-    gateBeaconLight.intensity = 3.0 + 3.2 * gatePulse;
+
+    puzzleRoom.update(timeSec, deltaTime, state.playerPosition, state.playerLinvel);
+
+    // Room 1 压暗至 0.22；Room 2 补偿维持原总亮度（0.22 + 1.06 = 1.28）；B1 电梯内提亮至 0.72；F1 压低至 1.05
+    const room2Factor = hasPos ? THREE.MathUtils.smoothstep(-pPos.z, 11.5, 14.8) : 0;
+    const f1Factor = hasPos ? THREE.MathUtils.smoothstep(pPos.y, 4.0, 12.5) : 0;
+    const inB1ElevFactor = hasPos
+      ? THREE.MathUtils.smoothstep(-pPos.z, 37.6, 39.2) * (1 - THREE.MathUtils.smoothstep(pPos.y, 3.8, 5.2))
+      : 0;
+    const b1Ambient = THREE.MathUtils.lerp(0.22 + 1.06 * room2Factor, 0.72, inB1ElevFactor);
+    hemiLight.intensity = THREE.MathUtils.lerp(b1Ambient, 1.05, f1Factor);
+    tmpHemiSky.copy(b1HemiSky).lerp(elevHemiSky, inB1ElevFactor);
+    tmpHemiGround.copy(b1HemiGround).lerp(elevHemiGround, inB1ElevFactor);
+    hemiLight.color.lerpColors(tmpHemiSky, f1HemiSky, f1Factor);
+    hemiLight.groundColor.lerpColors(tmpHemiGround, f1HemiGround, f1Factor);
 
     // 电压箱故障闪烁灯
     for (const item of flickeringCabinetBeacons) {
@@ -2040,7 +2280,6 @@ export function createIndustrialRoom() {
       const wp = THREE.MathUtils.clamp(state.wakeProgress ?? 0, 0, 1);
       const pulse = 0.72 + 0.28 * Math.sin(timeSec * 8.0);
       dockStripMat.emissiveIntensity = (1.1 + 0.9 * (1 - wp * 0.4)) * pulse;
-      dockLight.intensity = (3.8 + 1.8 * Math.sin(timeSec * 5.0)) * (wp > 0.78 ? 0.55 : 1.0);
       dockSpot.intensity = wp > 0.8 ? 62 : 85;
       const litCount = Math.min(2, Math.floor(wp * 3));
       dockLedMeshes.forEach((mat, i) => {
@@ -2049,7 +2288,6 @@ export function createIndustrialRoom() {
     } else {
       const ember = 0.22 + 0.1 * Math.sin(timeSec * 2.1);
       dockStripMat.emissiveIntensity = ember;
-      dockLight.intensity = 1.8 + 0.6 * Math.sin(timeSec * 2.1);
       dockSpot.intensity = 58;
       dockLedMeshes.forEach((mat, i) => {
         mat.emissiveIntensity = i === 0 ? (0.4 + 0.2 * Math.sin(timeSec * 3.0)) : 0.04;
@@ -2063,11 +2301,11 @@ export function createIndustrialRoom() {
         return true;
       }
     }
-    // 北侧气闸通道与第二房间地板范围
+    // 北侧气闸通道与第二房间实体梯形平台范围（镂空吊桥不印浮空油迹）
     if (x >= -2.9 && x <= 2.9 && z >= -13.6 && z <= -9.0) {
       return true;
     }
-    if (x >= -9.0 && x <= 9.0 && z >= -25.0 && z <= -13.58) {
+    if (puzzleRoom.isOnLanding(x, z)) {
       return true;
     }
     return false;
@@ -2076,7 +2314,7 @@ export function createIndustrialRoom() {
   const floorRustOpts = {
     seed: rustSeed + 23.7,
     rustScale: 0.4,
-    grimeStrength: 0.95,
+    grimeStrength: 0,
   };
 
   function sampleGroundOil(x, z) {
@@ -2102,12 +2340,242 @@ export function createIndustrialRoom() {
   }
 
   group.updateMatrixWorld(true);
+
+  // ------------------------------------------------------------
+  // 房间门控剔除（Room Portal Culling）分组：所有灯光/target 常驻可见（零着色器重编译）
+  // ------------------------------------------------------------
+  const alwaysLightsGroup = new THREE.Group();
+  alwaysLightsGroup.name = 'room-always-lights';
+  const room1Group = new THREE.Group();
+  room1Group.name = 'room1-geometry-group';
+  const airlock1Group = new THREE.Group();
+  airlock1Group.name = 'airlock1-geometry-group';
+
+  // 先把嵌在 gateRoot 内的按钮照明灯与 target 移入常驻灯光组（保持世界坐标不变）
+  for (const entry of buttonSpotLights) {
+    alwaysLightsGroup.attach(entry.light);
+    if (entry.light.target) alwaysLightsGroup.attach(entry.light.target);
+  }
+
+  const protectedRoomGroups = new Set([
+    puzzleRoom.puzzleGroup,
+    puzzleRoom.elevRoomGroup,
+    puzzleRoom.f1AirlockGroup,
+    puzzleRoom.f1Group,
+  ]);
+  const lightTargetSet = new Set();
+  const topChildren = [...group.children];
+  for (const child of topChildren) {
+    if (child.isLight && child.target) lightTargetSet.add(child.target);
+  }
+  const airlock1Re = /^(airlock-|north-blast-gate-|wall-north-|wall-room2-south-)/;
+
+  for (const child of topChildren) {
+    if (protectedRoomGroups.has(child)) continue;
+    if (child === puzzleRoom.puzzleLightsGroup || child.isLight || lightTargetSet.has(child)) {
+      alwaysLightsGroup.attach(child);
+      continue;
+    }
+    if (/^puzzle-/.test(child.name || '')) {
+      puzzleRoom.puzzleGroup.attach(child);
+      continue;
+    }
+    if (airlock1Re.test(child.name || '')) {
+      airlock1Group.attach(child);
+      continue;
+    }
+    room1Group.attach(child);
+  }
+  group.add(alwaysLightsGroup, room1Group, airlock1Group);
+
+  const portalGroups = [
+    room1Group,
+    airlock1Group,
+    puzzleRoom.puzzleGroup,
+    puzzleRoom.elevRoomGroup,
+    puzzleRoom.f1AirlockGroup,
+    puzzleRoom.f1Group,
+  ].filter(Boolean);
+
+  function getAirlockOpening(linkGroupName) {
+    let opening = 0;
+    for (const door of doors) {
+      if (door.linkGroup !== linkGroupName || !Array.isArray(door.leaves) || !door.leaves[0]) continue;
+      const left = door.leaves[0];
+      opening = Math.max(opening, left.baseX - left.mesh.position.x);
+    }
+    return opening;
+  }
+
+  function updatePortalVisibility(playerPos, freeCamActive = false) {
+    if (freeCamActive || !playerPos) {
+      for (const g of portalGroups) g.visible = true;
+      return;
+    }
+    const northAirlockOpen = getAirlockOpening('bay-north-airlock') > 0.005;
+    const ps = puzzleRoom.getPortalState?.() ?? {
+      elevY: 0,
+      elevNorthOpen: 0,
+      elevSouthOpen: 0,
+      b1OuterDoorOpen: 0,
+      b1ElevDoorOpen: 0,
+      f1ElevDoorOpen: 0,
+      f1HallDoorOpen: 0,
+    };
+
+    const b1ElevOpen = (ps.b1ElevDoorOpen ?? 0) > 0.005;
+    const f1ElevOpen = (ps.f1ElevDoorOpen ?? 0) > 0.005;
+    const f1HallOpen = (ps.f1HallDoorOpen ?? 0) > 0.005;
+    const inF1 = playerPos.y > 6.5 && playerPos.z < -50.52;
+    const inF1Airlock = playerPos.y > 6.5 && !inF1 && playerPos.z < -46.20;
+    const inElev = !inF1 && !inF1Airlock && playerPos.z < -37.8;
+    const inRoom2 = !inF1 && !inF1Airlock && !inElev && playerPos.z < -13.2;
+    const inB1Airlock = inRoom2 && playerPos.z < -33.2;
+    const inAirlock1 = !inF1 && !inF1Airlock && !inElev && !inRoom2 && playerPos.z < -9.1;
+    const inRoom1 = !inF1 && !inF1Airlock && !inElev && !inRoom2 && !inAirlock1;
+
+    const showRoom1 = inRoom1 || inAirlock1 || (inRoom2 && northAirlockOpen);
+    const showRoom2 = inRoom2 || inAirlock1 || (inRoom1 && northAirlockOpen)
+      || (inElev && b1ElevOpen && ps.elevY < 3.0);
+    const showAirlock1 = showRoom1 || showRoom2;
+    const showElev = inElev || inB1Airlock || (inRoom2 && b1ElevOpen)
+      || inF1Airlock || (inF1 && f1HallOpen);
+    const showF1Airlock = inF1Airlock || inF1 || (inElev && ps.elevY > 8.0);
+    const showF1 = inF1 || inF1Airlock || (inElev && ps.elevY > 8.0);
+
+    room1Group.visible = showRoom1;
+    airlock1Group.visible = showAirlock1;
+    puzzleRoom.puzzleGroup.visible = showRoom2;
+    puzzleRoom.elevRoomGroup.visible = showElev;
+    if (puzzleRoom.f1AirlockGroup) puzzleRoom.f1AirlockGroup.visible = showF1Airlock;
+    puzzleRoom.f1Group.visible = showF1;
+  }
+
+  group.updateMatrixWorld(true);
+
+  const slidingDoorLeaves = [];
+  for (const door of doors) {
+    if (door.doubleLeaf && Array.isArray(door.leaves)) {
+      for (const leafInfo of door.leaves) {
+        if (leafInfo?.mesh) slidingDoorLeaves.push(leafInfo.mesh);
+      }
+    }
+  }
+  const hybridShadowConfig = {
+    portalGroups,
+    lights: [
+      {
+        light: dockSpot,
+        near: 0.4,
+        far: 14.0,
+        bias: 0.0004,
+        normalBias: 0.025,
+        sourceRadius: 0.14,
+        roomZone: 'room1',
+        label: 'dock-spot',
+      },
+      ...(dyingSpot ? [{
+        light: dyingSpot,
+        near: 0.4,
+        far: 18.0,
+        bias: 0.0005,
+        normalBias: 0.03,
+        sourceRadius: 0.14,
+        roomZone: 'room1',
+        label: 'dying-spot',
+      }] : []),
+      ...(standbySpot ? [{
+        light: standbySpot,
+        near: 0.4,
+        far: 17.0,
+        bias: 0.0005,
+        normalBias: 0.03,
+        sourceRadius: 0.14,
+        roomZone: 'room1',
+        label: 'standby-spot',
+      }] : []),
+      {
+        light: airlockWorkLight,
+        near: 0.25,
+        far: 6.5,
+        bias: 0.0005,
+        normalBias: 0.025,
+        sourceRadius: 0.12,
+        isAirlock1Light: true,
+        roomZone: 'airlock1',
+        label: 'airlock-work-light',
+      },
+      ...buttonSpotLights.map((entry, idx) => ({
+        light: entry.light,
+        near: 0.15,
+        far: 3.5,
+        bias: 0.0003,
+        normalBias: 0.012,
+        sourceRadius: 0.05,
+        roomZone: 'room1',
+        label: `button-spot-${idx}`,
+      })),
+      ...(puzzleRoom.hybridLights ?? []),
+    ],
+    dynamicHideRoots: [
+      ...slidingDoorLeaves,
+      ...pickups.map((p) => p.object),
+      ...(puzzleRoom.dynamicHideRoots ?? []),
+    ],
+    dynamicObbSources: [
+      ...slidingDoorLeaves.map((mesh) => ({ object: mesh, label: mesh.name || 'blast-door-leaf' })),
+      ...(puzzleRoom.dynamicObbSources ?? []),
+    ],
+    getElevatorTileVersion: puzzleRoom.getElevatorTileVersion,
+    getElevatorY: puzzleRoom.getElevatorY,
+    getDoorOpenings() {
+      const ps = puzzleRoom.getPortalState?.() ?? {
+        elevY: 0, elevSouthOpen: 0, elevNorthOpen: 0,
+        b1OuterDoorOpen: 0, b1ElevDoorOpen: 0, f1ElevDoorOpen: 0,
+      };
+      return {
+        northAirlock: getAirlockOpening('bay-north-airlock'),
+        exitAirlock: ps.b1OuterDoorOpen ?? 0,
+        elevY: ps.elevY,
+        elevSouthOpen: Math.min(ps.b1ElevDoorOpen ?? 0, Math.min(1.94, ps.elevSouthOpen * 2.02)),
+        elevNorthOpen: Math.min(ps.f1ElevDoorOpen ?? 0, Math.min(1.94, ps.elevNorthOpen * 2.02)),
+      };
+    },
+  };
+
   return {
     group,
     bounds,
     occluders,
     physicsShapes,
     doors,
+    kinematicPlatforms,
+    breakableBarriers,
+    hybridShadowConfig,
+    attachDoorController(dc) {
+      puzzleRoom.attachDoorController?.(dc);
+    },
+    setOnOpenKeypad(fn) {
+      onOpenKeypadCallback = fn;
+    },
+    setOnOpenElevator(fn) {
+      onOpenElevatorCallback = fn;
+    },
+    stepPhysics(dt) {
+      puzzleRoom.stepPhysics?.(dt);
+    },
+    getElevatorState() {
+      return puzzleRoom.getElevatorState?.() ?? { floor: 'B1', busy: false };
+    },
+    requestElevatorFloor(floor) {
+      return puzzleRoom.requestElevatorFloor?.(floor) ?? false;
+    },
+    openCurrentElevatorDoor() {
+      return puzzleRoom.openCurrentElevatorDoor?.() ?? false;
+    },
+    setElevatorFloorImmediate(floor) {
+      return puzzleRoom.setElevatorFloorImmediate?.(floor) ?? false;
+    },
     walls,
     roomObjects,
     pickups,
@@ -2115,10 +2583,12 @@ export function createIndustrialRoom() {
     oilZones,
     isSolidFloor,
     sampleGroundOil,
+    updatePortalVisibility,
     update,
     getRoomId() {
       return ROOM_ID;
     },
+    useDefaultFloor: false,
     spawn: new THREE.Vector3(0, 0.54, 4.8),
   };
 }

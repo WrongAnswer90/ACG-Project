@@ -82,7 +82,7 @@ export function createGameRoom() {
     light.position.set(x, height - 0.2, z);
     light.target.position.set(x, 0, z);
     light.castShadow = true;
-    light.shadow.mapSize.set(4096, 4096);
+    light.shadow.mapSize.set(1024, 1024);
     light.shadow.camera.near = 0.2;
     light.shadow.camera.far = 20;
     light.shadow.bias = -0.0000;
