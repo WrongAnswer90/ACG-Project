@@ -170,12 +170,12 @@ export function createPlayer() {
     impactRecoilVel += -s * 1.4;
   };
   player.userData.setBodyLower = (active, deltaTime) => {
-    const targetOffset = active ? -0.3 : 0;
+    const targetOffset = active ? -0.18 : 0;
     const targetFactor = active ? 1 : 0;
     bodyLowerOffset = THREE.MathUtils.damp(bodyLowerOffset, targetOffset, 6.5, deltaTime);
     bodyLowerFactor = THREE.MathUtils.damp(bodyLowerFactor, targetFactor, 6.5, deltaTime);
   };
-  player.userData.isBodyLowered = () => bodyLowerOffset <= -0.288;
+  player.userData.isBodyLowered = () => bodyLowerOffset <= -0.172;
   player.userData.isBodyAtRestHeight = () => Math.abs(bodyLowerOffset) < 0.008;
   player.userData.updateTracks = (linearVelocity, angularVelocity, bodyRotation, deltaTime) => {
     rotation.copy(bodyRotation);
@@ -251,7 +251,7 @@ export function createPlayer() {
       + impactRecoil * 0.85;
     bodyMotion.rotation.z = vibrationStrength * bodyMotionSettings.rollVibration * Math.sin(motionTime * 73 + 0.8)
       + wakeShiver * 0.45;
-    articulation.updateMotion(motionTime, vibrationStrength, driveHeadYaw, wakePose);
+    articulation.updateMotion(motionTime, vibrationStrength, driveHeadYaw, wakePose, bodyLowerFactor);
     bodyAssembly.updateMotion(motionTime, vibrationStrength, deltaTime);
   };
 

@@ -1,5 +1,13 @@
+﻿import {
+  B1_CABIN_Z, CABIN_W, CABIN_D, CABIN_H, F1_Y, F1_MIN_Z, F1_MAX_Z, F1_AIRLOCK_D, NORTH_CABIN_Z,
+  B1_NORTH_AIRLOCK_START_Z, B1_NORTH_AIRLOCK_END_Z, MACHINERY_Z_OFFSET,
+  isInF1Hall, isInF1Airlock, isInB1NorthAirlock, isInMachineryHall, isInCabin,
+} from './f1Layout.js';
+import { createF1Atrium } from './createF1Atrium.js';
+import { buildMachineryHall } from './createMachineryHall.js';
 import * as THREE from 'three';
 import {
+  createRobotPbrMaterial,
   createBoxGeometryWithWorldUV,
   applyTriplanarUV,
 } from '../models/createPbrMaterial.js';
@@ -44,6 +52,7 @@ export function buildDrawbridgePuzzleRoom({
   const {
     applyFloorWorldUV,
     addColliderBox,
+    addHull,
     buildLinkedAirlockGate,
     createSocketRivetGeometry,
     buildExtrudedGrateGroup,
@@ -65,6 +74,10 @@ export function buildDrawbridgePuzzleRoom({
   const f1Group = new THREE.Group();
   f1Group.name = 'f1-hall-group';
   group.add(f1Group);
+
+  const b1NorthAirlockGroup = new THREE.Group();
+  b1NorthAirlockGroup.name = 'b1-north-airlock-group';
+  group.add(b1NorthAirlockGroup);
 
   // 所有聚光灯与 target 常驻可见，避免开关门切换 Rooms 时触发 NUM_SPOT_LIGHTS 变化与着色器重编译
   const puzzleLightsGroup = new THREE.Group();
@@ -1780,8 +1793,6 @@ export function buildDrawbridgePuzzleRoom({
   let attachedDoorController = null;
   let b1OuterDoorDef = null;
   let b1ElevDoorDef = null;
-  let f1ElevDoorDef = null;
-  let f1OuterDoorDef = null;
   let floorAirlocks = null;
   let handleAirlockOuterInteract = () => {};
   let handleAirlockInnerInteract = () => {};
@@ -1823,6 +1834,7 @@ export function buildDrawbridgePuzzleRoom({
     bias: 0.0005,
     normalBias: 0.025,
     sourceRadius: 0.12,
+    isDynamicLight: true,
     isExitAirlockLight: true,
     roomZone: 'airlock2',
     label: 'exit-airlock-lamp',
@@ -1833,12 +1845,12 @@ export function buildDrawbridgePuzzleRoom({
   // 5B. 第三房间：低锈蚀工业电梯井道（B1 ↔ F1）+ 明亮洁净一楼大厅
   // ------------------------------------------------------------
   const ELEV3_CX = 0;
-  const ELEV3_CZ = -42.22;
-  const ELEV3_W = 8.4;
-  const ELEV3_D = 8.0;
-  const ELEV3_H = 4.6;
+  const ELEV3_CZ = B1_CABIN_Z;
+  const ELEV3_W = CABIN_W;
+  const ELEV3_D = CABIN_D;
+  const ELEV3_H = CABIN_H;
   const ELEV3_B1_Y = 0.0;
-  const ELEV3_F1_Y = 14.0;
+  const ELEV3_F1_Y = F1_Y;
   const ELEV3_DOOR_OPEN_DIST = 2.02;
   const ELEV3_DOOR_TIME = 0.65;
   const ELEV3_RIDE_DURATION = 6.5;
@@ -2088,7 +2100,7 @@ export function buildDrawbridgePuzzleRoom({
   function buildElevatorLobbyGate() {
     const gateZ = -37.89;
     const leafW = 2.12;
-    const leafH = 3.86;
+    const leafH = 3.854;
     const leafT = 0.16;
     const pivot = new THREE.Group();
     pivot.name = 'puzzle-exit-gate-2-pivot';
@@ -2123,7 +2135,7 @@ export function buildDrawbridgePuzzleRoom({
         doorArmorMat,
       );
       leaf.name = `puzzle-exit-gate-2-leaf-${side < 0 ? 'l' : 'r'}`;
-      leaf.position.set(baseX, leafH / 2, 0);
+      leaf.position.set(baseX, leafH / 2 + 0.003, 0);
       leaf.castShadow = true;
       leaf.receiveShadow = true;
 
@@ -2145,8 +2157,8 @@ export function buildDrawbridgePuzzleRoom({
       leaf.add(winFrame, winGlass, handle);
       // 中心橡胶密封条仅挂在左门扇，杜绝两扇门闭合时共面 Z-fighting
       if (side === -1) {
-        const seal = new THREE.Mesh(new THREE.BoxGeometry(0.05, leafH, leafT + 0.014), rubberSealMat);
-        seal.position.set(leafW / 2 - 0.025, 0, 0);
+        const seal = new THREE.Mesh(new THREE.BoxGeometry(0.044, leafH - 0.006, leafT + 0.014), rubberSealMat);
+        seal.position.set(leafW / 2 - 0.019, 0, 0);
         leaf.add(seal);
       }
 
@@ -2239,265 +2251,329 @@ export function buildDrawbridgePuzzleRoom({
   }
 
   // 移动电梯轿厢（严格覆盖 z ∈ [-46.18, -38.18]，与气闸/F1 留出 2cm 净隙）
-  const elevCarGroup = new THREE.Group();
-  elevCarGroup.name = 'room3-elevator-cabin';
-  elevCarGroup.position.set(ELEV3_CX, ELEV3_B1_Y, ELEV3_CZ);
-  elevRoomGroup.add(elevCarGroup);
+  const northLiftGroup = new THREE.Group();
+  northLiftGroup.name = 'north-elevator-room-group';
+  group.add(northLiftGroup);
+  let activeLift = 'A';
+  function buildLiftCabin(lift, cz, parent, mirrored = false) {
+    const elevCarGroup = new THREE.Group();
+    elevCarGroup.name = mirrored ? 'lift-B-cabin' : 'room3-elevator-cabin';
+    elevCarGroup.position.set(ELEV3_CX, mirrored ? F1_Y : ELEV3_B1_Y, cz);
+    elevCarGroup.rotation.y = mirrored ? Math.PI : 0;
+    parent.add(elevCarGroup);
+    if (mirrored) dynamicHideRoots.push(elevCarGroup);
 
-  const elev3Kinematics = [];
-  function addCarPart(name, size, localPos, mat, { collide = true, occlude = true, tileSize = 2.0, friction = 0.85 } = {}) {
-    const mesh = new THREE.Mesh(createBoxGeometryWithWorldUV(size[0], size[1], size[2], tileSize), mat);
-    mesh.name = name;
-    mesh.position.set(...localPos);
-    mesh.receiveShadow = true;
-    elevCarGroup.add(mesh);
-    if (occlude) occluders.push(mesh);
-    if (collide) {
-      const kEntry = { object: mesh, size, friction };
+    const elev3Kinematics = [];
+    function addCarPart(name, size, localPos, mat, { collide = true, occlude = true, tileSize = 2.0, friction = 0.85 } = {}) {
+      const mesh = new THREE.Mesh(createBoxGeometryWithWorldUV(size[0], size[1], size[2], tileSize), mat);
+      mesh.name = mirrored ? `lift-B-${name.replace(/^elev3-/, '')}` : name;
+      mesh.position.set(...localPos);
+      mesh.receiveShadow = true;
+      elevCarGroup.add(mesh);
+      if (occlude) occluders.push(mesh);
+      if (collide) {
+        const kEntry = { object: mesh, size, friction };
+        kinematicPlatforms.push(kEntry);
+        elev3Kinematics.push(kEntry);
+      }
+      return mesh;
+    }
+
+    // 轿厢地板 + 顶棚（与墙体严格齐平不外凸）+ 侧墙（z ∈ [-3.76, +3.76] 不与前后门墙相交）
+    const SIDE_WALL_D = 7.52;
+    addCarPart('elev3-car-floor', [ELEV3_W, 0.4, ELEV3_D], [0, -0.2, 0], elevFloorTileMat, { tileSize: 2.0, friction: 0.95 });
+    addCarPart('elev3-car-ceiling', [ELEV3_W, 0.36, ELEV3_D], [0, ELEV3_H + 0.18, 0], elevWallMat, { tileSize: 2.4 });
+    addCarPart('elev3-car-east-wall', [0.35, ELEV3_H, SIDE_WALL_D], [ELEV3_W / 2 - 0.175, ELEV3_H / 2, 0], elevWallMat, { tileSize: 2.4 });
+    // 西墙预留窄长观察窗
+    addCarPart('elev3-car-west-bot', [0.35, 1.35, SIDE_WALL_D], [-ELEV3_W / 2 + 0.175, 0.675, 0], elevWallMat, { tileSize: 2.4 });
+    addCarPart('elev3-car-west-top', [0.35, 1.65, SIDE_WALL_D], [-ELEV3_W / 2 + 0.175, 3.775, 0], elevWallMat, { tileSize: 2.4 });
+    addCarPart('elev3-car-west-s', [0.35, 1.6, 1.96], [-ELEV3_W / 2 + 0.175, 2.15, 2.78], elevWallMat, { tileSize: 2.0 });
+    addCarPart('elev3-car-west-n', [0.35, 1.6, 1.96], [-ELEV3_W / 2 + 0.175, 2.15, -2.78], elevWallMat, { tileSize: 2.0 });
+    addCarPart('elev3-car-west-glass', [0.06, 1.6, 3.6], [-ELEV3_W / 2 + 0.175, 2.15, 0], elevGlassMat, { collide: true, occlude: true });
+
+    // 扶手与防撞护条
+    addCarPart('elev3-handrail-w', [0.06, 0.06, 6.2], [-ELEV3_W / 2 + 0.44, 0.96, 0], elevTrimMat, { collide: false, occlude: false }).castShadow = true;
+    addCarPart('elev3-handrail-e', [0.06, 0.06, 3.2], [ELEV3_W / 2 - 0.44, 0.96, 1.6], elevTrimMat, { collide: false, occlude: false }).castShadow = true;
+    addCarPart('elev3-kick-w', [0.04, 0.22, SIDE_WALL_D - 0.1], [-ELEV3_W / 2 + 0.37, 0.11, 0], elevTrimMat, { collide: false, occlude: false });
+    addCarPart('elev3-kick-e', [0.04, 0.22, SIDE_WALL_D - 0.1], [ELEV3_W / 2 - 0.37, 0.11, 0], elevTrimMat, { collide: false, occlude: false });
+
+    // 南/北门墙（总厚 0.24，严格位于 local z ∈ [±3.76, ±4.00]，内部预留 9.6cm 中空门槽供四扇钢板门收入墙内）
+    for (const [tag, zSign] of [['south', 1], ['north', -1]]) {
+      const zIn = zSign * 3.796;   // |z| ∈ [3.760, 3.832] 内墙皮 (0.072)
+      const zMid = zSign * 3.880;  // |z| ∈ [3.832, 3.928] 门槽中心 (0.096 空腔)
+      const zOut = zSign * 3.964;  // |z| ∈ [3.928, 4.000] 外墙皮 (0.072)
+      // 两侧夹心门墙（内皮 + 外皮）
+      addCarPart(`elev3-${tag}-wing-w-in`, [2.2, ELEV3_H, 0.072], [-3.1, ELEV3_H / 2, zIn], elevWallMat, { tileSize: 2.0 }).castShadow = true;
+      addCarPart(`elev3-${tag}-wing-w-out`, [2.2, ELEV3_H, 0.072], [-3.1, ELEV3_H / 2, zOut], elevWallMat, { tileSize: 2.0 }).castShadow = true;
+      addCarPart(`elev3-${tag}-wing-e-in`, [2.2, ELEV3_H, 0.072], [3.1, ELEV3_H / 2, zIn], elevWallMat, { tileSize: 2.0 }).castShadow = true;
+      addCarPart(`elev3-${tag}-wing-e-out`, [2.2, ELEV3_H, 0.072], [3.1, ELEV3_H / 2, zOut], elevWallMat, { tileSize: 2.0 }).castShadow = true;
+      // 门槽外端封板（|x| ∈ [4.12, 4.20]）
+      addCarPart(`elev3-${tag}-pocket-cap-w`, [0.08, ELEV3_H, 0.096], [-4.16, ELEV3_H / 2, zMid], elevWallMat, { collide: false, occlude: false });
+      addCarPart(`elev3-${tag}-pocket-cap-e`, [0.08, ELEV3_H, 0.096], [4.16, ELEV3_H / 2, zMid], elevWallMat, { collide: false, occlude: false });
+      // 上方门楣（上部实心 y ∈ [3.842, 4.600] + 下沿内外唇边 y ∈ [3.800, 3.842]，门顶 4cm 嵌入墙槽零漏缝）
+      addCarPart(`elev3-${tag}-lintel`, [4.0, ELEV3_H - 3.842, 0.24], [0, 3.842 + (ELEV3_H - 3.842) / 2, zMid], elevWallMat, { tileSize: 2.0 }).castShadow = true;
+      addCarPart(`elev3-${tag}-lintel-lip-in`, [4.0, 0.042, 0.072], [0, 3.821, zIn], elevWallMat, { collide: false, occlude: false, tileSize: 2.0 });
+      addCarPart(`elev3-${tag}-lintel-lip-out`, [4.0, 0.042, 0.072], [0, 3.821, zOut], elevWallMat, { collide: false, occlude: false, tileSize: 2.0 });
+      // 分体门框护套（留出 |z| ∈ [3.832, 3.928] 门槽供钢板门滑入墙内，各留 2mm 净隙杜绝侧面闪烁）
+      addCarPart(`elev3-${tag}-jamb-w-in`, [0.058, 3.796, 0.068], [-1.969, 1.898, zSign * 3.796], elevTrimMat, { collide: false, occlude: false });
+      addCarPart(`elev3-${tag}-jamb-w-out`, [0.058, 3.796, 0.068], [-1.969, 1.898, zSign * 3.964], elevTrimMat, { collide: false, occlude: false });
+      addCarPart(`elev3-${tag}-jamb-e-in`, [0.058, 3.796, 0.068], [1.969, 1.898, zSign * 3.796], elevTrimMat, { collide: false, occlude: false });
+      addCarPart(`elev3-${tag}-jamb-e-out`, [0.058, 3.796, 0.068], [1.969, 1.898, zSign * 3.964], elevTrimMat, { collide: false, occlude: false });
+    }
+
+    // 四块厚重大钢板电梯门：完全嵌入墙体中空门槽（|z| = 3.880，两侧各留 4mm 净隙防 Z-fighting）+ 中间真实凹凸咬合结构 + 两条空心黑色细缝
+    function createElevatorSteelDoor(name, side, zSign) {
+      const H = 3.836;
+      const D = 0.088;
+      const doorGroup = new THREE.Group();
+      doorGroup.name = mirrored ? `lift-B-${name.replace(/^elev3-/, '')}` : name;
+      doorGroup.position.set(side * 1.02, H / 2 + 0.002, zSign * 3.880);
+
+      const addLeafPart = (partName, w, h, d, lx, ly, lz, mat, { shadow = false, occlude = false } = {}) => {
+        const mesh = new THREE.Mesh(createBoxGeometryWithWorldUV(w, h, d, 2.2), mat);
+        mesh.name = partName;
+        mesh.position.set(lx, ly, lz);
+        mesh.castShadow = shadow;
+        mesh.receiveShadow = shadow;
+        doorGroup.add(mesh);
+        if (occlude) occluders.push(mesh);
+        return mesh;
+      };
+
+      if (side === -1) {
+        // 左门（group x = -1.02，中线 x = 0 位于 lx = +1.02）
+        // 主钢板：x ∈ [-2.040, -0.034]
+        addLeafPart(`${name}-plate`, 2.006, H, D, -0.017, 0, 0, elevDoorSteelMat, { shadow: true, occlude: true });
+        // 空心黑缝 #1 内凹底壁：x ∈ [-0.034, -0.020]（宽 1.4cm，深 2.8cm，双面均可见真实暗缝且 100% 遮光）
+        addLeafPart(`${name}-slit-1`, 0.014, H, 0.032, 0.993, 0, 0, elevDoorSlitDarkMat);
+        // 中间凹凸咬合“凸”钢脊：x ∈ [-0.020, +0.020]（宽 4.0cm，厚 8.4cm）
+        addLeafPart(`${name}-tongue-spine`, 0.040, H, 0.084, 1.020, 0, 0, elevDoorInterlockMat, { shadow: true, occlude: true });
+        // 空心黑缝 #2 内凹颈部：x ∈ [+0.020, +0.034]（宽 1.4cm，深 2.8cm）
+        addLeafPart(`${name}-slit-2`, 0.014, H, 0.032, 1.047, 0, 0, elevDoorSlitDarkMat);
+        // 凸出咬合榫舌（关门插入右门凹槽，开门时可见完整机加工钢榫）：x ∈ [+0.034, +0.056]
+        addLeafPart(`${name}-tongue-tenon`, 0.022, 3.80, 0.028, 1.065, 0, 0, elevDoorInterlockMat, { shadow: true });
+      } else {
+        // 右门（group x = +1.02，中线 x = 0 位于 lx = -1.02）
+        // 主钢板：x ∈ [+0.064, +2.040]
+        addLeafPart(`${name}-plate`, 1.976, H, D, 0.032, 0, 0, elevDoorSteelMat, { shadow: true, occlude: true });
+        // “凹”槽前后钢翼：x ∈ [+0.034, +0.064]（内腔 z ∈ [-0.019, +0.019]，与左门榫舌留 5mm 净隙零穿模）
+        addLeafPart(`${name}-groove-f`, 0.030, H, 0.025, -0.971, 0, 0.0315, elevDoorSteelMat, { shadow: true, occlude: true });
+        addLeafPart(`${name}-groove-b`, 0.030, H, 0.025, -0.971, 0, -0.0315, elevDoorSteelMat, { shadow: true, occlude: true });
+        // 凹槽暗色底挡：x ∈ [+0.058, +0.064]
+        addLeafPart(`${name}-groove-back`, 0.006, 3.80, 0.036, -0.959, 0, 0, elevDoorSlitDarkMat);
+      }
+
+      elevCarGroup.add(doorGroup);
+      const kEntry = { object: doorGroup, size: [2.04, H, D], friction: 0.85 };
       kinematicPlatforms.push(kEntry);
       elev3Kinematics.push(kEntry);
-    }
-    return mesh;
-  }
-
-  // 轿厢地板 + 顶棚（与墙体严格齐平不外凸）+ 侧墙（z ∈ [-3.76, +3.76] 不与前后门墙相交）
-  const SIDE_WALL_D = 7.52;
-  addCarPart('elev3-car-floor', [ELEV3_W, 0.4, ELEV3_D], [0, -0.2, 0], elevFloorTileMat, { tileSize: 2.0, friction: 0.95 });
-  addCarPart('elev3-car-ceiling', [ELEV3_W, 0.36, ELEV3_D], [0, ELEV3_H + 0.18, 0], elevWallMat, { tileSize: 2.4 });
-  addCarPart('elev3-car-east-wall', [0.35, ELEV3_H, SIDE_WALL_D], [ELEV3_W / 2 - 0.175, ELEV3_H / 2, 0], elevWallMat, { tileSize: 2.4 });
-  // 西墙预留窄长观察窗
-  addCarPart('elev3-car-west-bot', [0.35, 1.35, SIDE_WALL_D], [-ELEV3_W / 2 + 0.175, 0.675, 0], elevWallMat, { tileSize: 2.4 });
-  addCarPart('elev3-car-west-top', [0.35, 1.65, SIDE_WALL_D], [-ELEV3_W / 2 + 0.175, 3.775, 0], elevWallMat, { tileSize: 2.4 });
-  addCarPart('elev3-car-west-s', [0.35, 1.6, 1.96], [-ELEV3_W / 2 + 0.175, 2.15, 2.78], elevWallMat, { tileSize: 2.0 });
-  addCarPart('elev3-car-west-n', [0.35, 1.6, 1.96], [-ELEV3_W / 2 + 0.175, 2.15, -2.78], elevWallMat, { tileSize: 2.0 });
-  addCarPart('elev3-car-west-glass', [0.06, 1.6, 3.6], [-ELEV3_W / 2 + 0.175, 2.15, 0], elevGlassMat, { collide: true, occlude: true });
-
-  // 扶手与防撞护条
-  addCarPart('elev3-handrail-w', [0.06, 0.06, 6.2], [-ELEV3_W / 2 + 0.44, 0.96, 0], elevTrimMat, { collide: false, occlude: false }).castShadow = true;
-  addCarPart('elev3-handrail-e', [0.06, 0.06, 3.2], [ELEV3_W / 2 - 0.44, 0.96, 1.6], elevTrimMat, { collide: false, occlude: false }).castShadow = true;
-  addCarPart('elev3-kick-w', [0.04, 0.22, SIDE_WALL_D - 0.1], [-ELEV3_W / 2 + 0.37, 0.11, 0], elevTrimMat, { collide: false, occlude: false });
-  addCarPart('elev3-kick-e', [0.04, 0.22, SIDE_WALL_D - 0.1], [ELEV3_W / 2 - 0.37, 0.11, 0], elevTrimMat, { collide: false, occlude: false });
-
-  // 南/北门墙（总厚 0.24，严格位于 local z ∈ [±3.76, ±4.00]，内部预留 9.6cm 中空门槽供四扇钢板门收入墙内）
-  for (const [tag, zSign] of [['south', 1], ['north', -1]]) {
-    const zIn = zSign * 3.796;   // |z| ∈ [3.760, 3.832] 内墙皮 (0.072)
-    const zMid = zSign * 3.880;  // |z| ∈ [3.832, 3.928] 门槽中心 (0.096 空腔)
-    const zOut = zSign * 3.964;  // |z| ∈ [3.928, 4.000] 外墙皮 (0.072)
-    // 两侧夹心门墙（内皮 + 外皮）
-    addCarPart(`elev3-${tag}-wing-w-in`, [2.2, ELEV3_H, 0.072], [-3.1, ELEV3_H / 2, zIn], elevWallMat, { tileSize: 2.0 }).castShadow = true;
-    addCarPart(`elev3-${tag}-wing-w-out`, [2.2, ELEV3_H, 0.072], [-3.1, ELEV3_H / 2, zOut], elevWallMat, { tileSize: 2.0 }).castShadow = true;
-    addCarPart(`elev3-${tag}-wing-e-in`, [2.2, ELEV3_H, 0.072], [3.1, ELEV3_H / 2, zIn], elevWallMat, { tileSize: 2.0 }).castShadow = true;
-    addCarPart(`elev3-${tag}-wing-e-out`, [2.2, ELEV3_H, 0.072], [3.1, ELEV3_H / 2, zOut], elevWallMat, { tileSize: 2.0 }).castShadow = true;
-    // 门槽外端封板（|x| ∈ [4.12, 4.20]）
-    addCarPart(`elev3-${tag}-pocket-cap-w`, [0.08, ELEV3_H, 0.096], [-4.16, ELEV3_H / 2, zMid], elevWallMat, { collide: false, occlude: false });
-    addCarPart(`elev3-${tag}-pocket-cap-e`, [0.08, ELEV3_H, 0.096], [4.16, ELEV3_H / 2, zMid], elevWallMat, { collide: false, occlude: false });
-    // 上方门楣（上部实心 y ∈ [3.842, 4.600] + 下沿内外唇边 y ∈ [3.800, 3.842]，门顶 4cm 嵌入墙槽零漏缝）
-    addCarPart(`elev3-${tag}-lintel`, [4.0, ELEV3_H - 3.842, 0.24], [0, 3.842 + (ELEV3_H - 3.842) / 2, zMid], elevWallMat, { tileSize: 2.0 }).castShadow = true;
-    addCarPart(`elev3-${tag}-lintel-lip-in`, [4.0, 0.042, 0.072], [0, 3.821, zIn], elevWallMat, { collide: false, occlude: false, tileSize: 2.0 });
-    addCarPart(`elev3-${tag}-lintel-lip-out`, [4.0, 0.042, 0.072], [0, 3.821, zOut], elevWallMat, { collide: false, occlude: false, tileSize: 2.0 });
-    // 分体门框护套（留出 |z| ∈ [3.832, 3.928] 门槽供钢板门滑入墙内，各留 2mm 净隙杜绝侧面闪烁）
-    addCarPart(`elev3-${tag}-jamb-w-in`, [0.058, 3.796, 0.068], [-1.969, 1.898, zSign * 3.796], elevTrimMat, { collide: false, occlude: false });
-    addCarPart(`elev3-${tag}-jamb-w-out`, [0.058, 3.796, 0.068], [-1.969, 1.898, zSign * 3.964], elevTrimMat, { collide: false, occlude: false });
-    addCarPart(`elev3-${tag}-jamb-e-in`, [0.058, 3.796, 0.068], [1.969, 1.898, zSign * 3.796], elevTrimMat, { collide: false, occlude: false });
-    addCarPart(`elev3-${tag}-jamb-e-out`, [0.058, 3.796, 0.068], [1.969, 1.898, zSign * 3.964], elevTrimMat, { collide: false, occlude: false });
-  }
-
-  // 四块厚重大钢板电梯门：完全嵌入墙体中空门槽（|z| = 3.880，两侧各留 4mm 净隙防 Z-fighting）+ 中间真实凹凸咬合结构 + 两条空心黑色细缝
-  function createElevatorSteelDoor(name, side, zSign) {
-    const H = 3.84;
-    const D = 0.088;
-    const doorGroup = new THREE.Group();
-    doorGroup.name = name;
-    doorGroup.position.set(side * 1.02, H / 2, zSign * 3.880);
-
-    const addLeafPart = (partName, w, h, d, lx, ly, lz, mat, { shadow = false, occlude = false } = {}) => {
-      const mesh = new THREE.Mesh(createBoxGeometryWithWorldUV(w, h, d, 2.2), mat);
-      mesh.name = partName;
-      mesh.position.set(lx, ly, lz);
-      mesh.castShadow = shadow;
-      mesh.receiveShadow = shadow;
-      doorGroup.add(mesh);
-      if (occlude) occluders.push(mesh);
-      return mesh;
-    };
-
-    if (side === -1) {
-      // 左门（group x = -1.02，中线 x = 0 位于 lx = +1.02）
-      // 主钢板：x ∈ [-2.040, -0.034]
-      addLeafPart(`${name}-plate`, 2.006, H, D, -0.017, 0, 0, elevDoorSteelMat, { shadow: true, occlude: true });
-      // 空心黑缝 #1 内凹底壁：x ∈ [-0.034, -0.020]（宽 1.4cm，深 2.8cm，双面均可见真实暗缝且 100% 遮光）
-      addLeafPart(`${name}-slit-1`, 0.014, H, 0.032, 0.993, 0, 0, elevDoorSlitDarkMat);
-      // 中间凹凸咬合“凸”钢脊：x ∈ [-0.020, +0.020]（宽 4.0cm，厚 8.4cm）
-      addLeafPart(`${name}-tongue-spine`, 0.040, H, 0.084, 1.020, 0, 0, elevDoorInterlockMat, { shadow: true, occlude: true });
-      // 空心黑缝 #2 内凹颈部：x ∈ [+0.020, +0.034]（宽 1.4cm，深 2.8cm）
-      addLeafPart(`${name}-slit-2`, 0.014, H, 0.032, 1.047, 0, 0, elevDoorSlitDarkMat);
-      // 凸出咬合榫舌（关门插入右门凹槽，开门时可见完整机加工钢榫）：x ∈ [+0.034, +0.056]
-      addLeafPart(`${name}-tongue-tenon`, 0.022, 3.80, 0.028, 1.065, 0, 0, elevDoorInterlockMat, { shadow: true });
-    } else {
-      // 右门（group x = +1.02，中线 x = 0 位于 lx = -1.02）
-      // 主钢板：x ∈ [+0.064, +2.040]
-      addLeafPart(`${name}-plate`, 1.976, H, D, 0.032, 0, 0, elevDoorSteelMat, { shadow: true, occlude: true });
-      // “凹”槽前后钢翼：x ∈ [+0.034, +0.064]（内腔 z ∈ [-0.019, +0.019]，与左门榫舌留 5mm 净隙零穿模）
-      addLeafPart(`${name}-groove-f`, 0.030, H, 0.025, -0.971, 0, 0.0315, elevDoorSteelMat, { shadow: true, occlude: true });
-      addLeafPart(`${name}-groove-b`, 0.030, H, 0.025, -0.971, 0, -0.0315, elevDoorSteelMat, { shadow: true, occlude: true });
-      // 凹槽暗色底挡：x ∈ [+0.058, +0.064]
-      addLeafPart(`${name}-groove-back`, 0.006, 3.80, 0.036, -0.959, 0, 0, elevDoorSlitDarkMat);
+      dynamicHideRoots.push(doorGroup);
+      dynamicObbSources.push({
+        object: doorGroup,
+        halfExtents: [1.02, H / 2, D / 2],
+        label: name,
+      });
+      return doorGroup;
     }
 
-    elevCarGroup.add(doorGroup);
-    const kEntry = { object: doorGroup, size: [2.04, H, D], friction: 0.85 };
-    kinematicPlatforms.push(kEntry);
-    elev3Kinematics.push(kEntry);
-    dynamicHideRoots.push(doorGroup);
-    dynamicObbSources.push({
-      object: doorGroup,
-      halfExtents: [1.02, H / 2, D / 2],
-      label: name,
+    const elevSouthDoorL = createElevatorSteelDoor('elev3-door-s-l', -1, 1);
+    const elevSouthDoorR = createElevatorSteelDoor('elev3-door-s-r', 1, 1);
+    const elevNorthDoorL = createElevatorSteelDoor('elev3-door-n-l', -1, -1);
+    const elevNorthDoorR = createElevatorSteelDoor('elev3-door-n-r', 1, -1);
+
+    // 电梯内唯一嵌入式平齐顶灯（零凸出、零虚空光源）
+    addCarPart('elev3-ceil-lamp-bezel', [3.4, 0.03, 1.4], [0, ELEV3_H + 0.007, 0], elevTrimMat, { collide: false, occlude: false });
+    addCarPart('elev3-ceil-lamp-diffuser', [3.1, 0.02, 1.1], [0, ELEV3_H + 0.001, 0], elevLightPanelMat, { collide: false, occlude: false });
+    const elevCarSpot = new THREE.SpotLight(0xf2f8ff, 92, 12.5, Math.PI / 2.2, 0.45, 1.35);
+    elevCarSpot.position.set(ELEV3_CX, elevCarGroup.position.y + ELEV3_H - 0.12, cz);
+    elevCarSpot.target.position.set(ELEV3_CX, elevCarGroup.position.y, cz);
+    elevCarSpot.castShadow = false;
+    elevCarSpot.shadow.mapSize.set(1024, 1024);
+    elevCarSpot.shadow.camera.near = 0.4;
+    elevCarSpot.shadow.camera.far = 12.5;
+    elevCarSpot.shadow.bias = -0.0002;
+    elevCarSpot.shadow.normalBias = 0.005;
+    elevCarSpot.shadow.autoUpdate = false;
+    elevCarSpot.shadow.needsUpdate = false;
+    puzzleLightsGroup.add(elevCarSpot, elevCarSpot.target);
+    if (mirrored) hybridLights.push({
+      light: elevCarSpot, near: 0.35, far: 12.5, bias: 0.0004, normalBias: 0.02, sourceRadius: 0.18,
+      movingGroup: elevCarGroup, isDynamicLight: true, roomZone: 'f1', label: 'lift-b-car-spot',
     });
-    return doorGroup;
-  }
+    else hybridLights.push({
+      light: elevCarSpot,
+      near: 0.35,
+      far: 12.5,
+      bias: 0.0004,
+      normalBias: 0.02,
+      sourceRadius: 0.18,
+      bakeIntensity: 92,
+      movingGroup: elevCarGroup,
+      isElevatorLight: true,
+      roomZone: 'elevator',
+      label: 'elev-car-spot',
+    });
 
-  const elevSouthDoorL = createElevatorSteelDoor('elev3-door-s-l', -1, 1);
-  const elevSouthDoorR = createElevatorSteelDoor('elev3-door-s-r', 1, 1);
-  const elevNorthDoorL = createElevatorSteelDoor('elev3-door-n-l', -1, -1);
-  const elevNorthDoorR = createElevatorSteelDoor('elev3-door-n-r', 1, -1);
-
-  // 电梯内唯一嵌入式平齐顶灯（零凸出、零虚空光源）
-  addCarPart('elev3-ceil-lamp-bezel', [3.4, 0.03, 1.4], [0, ELEV3_H + 0.007, 0], elevTrimMat, { collide: false, occlude: false });
-  addCarPart('elev3-ceil-lamp-diffuser', [3.1, 0.02, 1.1], [0, ELEV3_H + 0.001, 0], elevLightPanelMat, { collide: false, occlude: false });
-  const elevCarSpot = new THREE.SpotLight(0xf2f8ff, 78, 7.8, Math.PI / 2.55, 0.52, 1.35);
-  elevCarSpot.position.set(ELEV3_CX, ELEV3_B1_Y + ELEV3_H - 0.12, ELEV3_CZ);
-  elevCarSpot.target.position.set(ELEV3_CX, ELEV3_B1_Y, ELEV3_CZ);
-  elevCarSpot.castShadow = false;
-  elevCarSpot.shadow.mapSize.set(1024, 1024);
-  elevCarSpot.shadow.camera.near = 0.4;
-  elevCarSpot.shadow.camera.far = 8.5;
-  elevCarSpot.shadow.bias = -0.0002;
-  elevCarSpot.shadow.normalBias = 0.005;
-  elevCarSpot.shadow.autoUpdate = false;
-  elevCarSpot.shadow.needsUpdate = false;
-  puzzleLightsGroup.add(elevCarSpot, elevCarSpot.target);
-  hybridLights.push({
-    light: elevCarSpot,
-    near: 0.35,
-    far: 8.5,
-    bias: 0.0004,
-    normalBias: 0.02,
-    sourceRadius: 0.18,
-    movingGroup: elevCarGroup,
-    isElevatorLight: true,
-    roomZone: 'elevator',
-    label: 'elev-car-spot',
-  });
-
-  // 轿厢内楼层选层控制台（东侧内墙，面朝 -X，碰撞体严格后撤以免阻挡手指触控）
-  const elevConsoleGroup = new THREE.Group();
-  elevConsoleGroup.name = 'elev3-floor-console';
-  elevConsoleGroup.position.set(3.74, 0.0, -1.4);
-  elevConsoleGroup.rotation.y = -Math.PI / 2;
-  const ecPedestal = new THREE.Mesh(createBoxGeometryWithWorldUV(0.28, 1.0, 0.22, 0.8), elevWallMat);
-  ecPedestal.position.set(0, 0.5, -0.06);
-  ecPedestal.castShadow = true;
-  const ecBox = new THREE.Mesh(createBoxGeometryWithWorldUV(0.42, 0.56, 0.22, 0.7), elevTrimMat);
-  ecBox.position.set(0, 1.26, 0.02);
-  ecBox.castShadow = true;
-  const ecScreenMat = new THREE.MeshStandardMaterial({ color: 0x0b202b, emissive: 0x26b6d8, emissiveIntensity: 1.0, roughness: 0.25 });
-  const ecScreen = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.14, 0.02), ecScreenMat);
-  ecScreen.position.set(0, 1.43, 0.135);
-  elevConsoleGroup.add(ecPedestal, ecBox, ecScreen);
-  for (let bi = 0; bi < 5; bi += 1) {
-    const fBtn = new THREE.Mesh(
-      new THREE.BoxGeometry(0.22, 0.044, 0.026),
-      new THREE.MeshStandardMaterial({
-        color: bi >= 3 ? 0x2a667a : 0x5c3636,
-        emissive: bi >= 3 ? 0x1d88a8 : 0x5c1a1a,
-        emissiveIntensity: bi === 4 ? 1.1 : 0.35,
-        roughness: 0.3,
-      }),
+    // 轿厢内楼层选层控制台（东侧内墙，面朝 -X，碰撞体严格后撤以免阻挡手指触控）
+    const elevConsoleGroup = new THREE.Group();
+    elevConsoleGroup.name = 'elev3-floor-console';
+    elevConsoleGroup.position.set(3.74, 0.0, -1.4);
+    elevConsoleGroup.rotation.y = -Math.PI / 2;
+    const ecPedestal = new THREE.Mesh(createBoxGeometryWithWorldUV(0.28, 1.0, 0.22, 0.8), elevWallMat);
+    ecPedestal.position.set(0, 0.5, -0.06);
+    ecPedestal.castShadow = true;
+    const ecBox = new THREE.Mesh(createBoxGeometryWithWorldUV(0.42, 0.56, 0.22, 0.7), elevTrimMat);
+    ecBox.position.set(0, 1.26, 0.02);
+    ecBox.castShadow = true;
+    const ecScreenMat = new THREE.MeshStandardMaterial({ color: 0x0b202b, emissive: 0x26b6d8, emissiveIntensity: 1.0, roughness: 0.25 });
+    const ecScreen = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.14, 0.02), ecScreenMat);
+    ecScreen.position.set(0, 1.43, 0.135);
+    elevConsoleGroup.add(ecPedestal, ecBox, ecScreen);
+    for (let bi = 0; bi < 5; bi += 1) {
+      const fBtn = new THREE.Mesh(
+        new THREE.BoxGeometry(0.22, 0.044, 0.026),
+        new THREE.MeshStandardMaterial({
+          color: bi >= 3 ? 0x2a667a : 0x5c3636,
+          emissive: bi >= 3 ? 0x1d88a8 : 0x5c1a1a,
+          emissiveIntensity: bi === 4 ? 1.1 : 0.35,
+          roughness: 0.3,
+        }),
+      );
+      fBtn.position.set(0, 1.31 - bi * 0.062, 0.135);
+      elevConsoleGroup.add(fBtn);
+    }
+    const ecTriggerObj = new THREE.Group();
+    ecTriggerObj.name = 'elev3-console-trigger';
+    ecTriggerObj.position.set(0, 1.24, 0.16);
+    const ecTriggerCap = new THREE.Mesh(
+      new THREE.BoxGeometry(0.34, 0.30, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0x1c4a58, emissive: 0x35c8eb, emissiveIntensity: 0.4, transparent: true, opacity: 0.28 }),
     );
-    fBtn.position.set(0, 1.31 - bi * 0.062, 0.135);
-    elevConsoleGroup.add(fBtn);
-  }
-  const ecTriggerObj = new THREE.Group();
-  ecTriggerObj.name = 'elev3-console-trigger';
-  ecTriggerObj.position.set(0, 1.24, 0.16);
-  const ecTriggerCap = new THREE.Mesh(
-    new THREE.BoxGeometry(0.34, 0.30, 0.08),
-    new THREE.MeshStandardMaterial({ color: 0x1c4a58, emissive: 0x35c8eb, emissiveIntensity: 0.4, transparent: true, opacity: 0.28 }),
-  );
-  ecTriggerObj.add(ecTriggerCap);
-  elevConsoleGroup.add(ecTriggerObj);
-  elevCarGroup.add(elevConsoleGroup);
-  // 碰撞箱后撤至东墙侧 [3.72, 3.86]，触控盒前缘在 3.54（留足 18cm 净空避免手臂悬空卡停）
-  const ecColliderObj = new THREE.Group();
-  ecColliderObj.position.set(3.79, 0.72, -1.4);
-  elevCarGroup.add(ecColliderObj);
-  const ecKinematic = { object: ecColliderObj, size: [0.14, 1.44, 0.40], friction: 0.6 };
-  kinematicPlatforms.push(ecKinematic);
-  elev3Kinematics.push(ecKinematic);
+    ecTriggerObj.add(ecTriggerCap);
+    elevConsoleGroup.add(ecTriggerObj);
+    elevCarGroup.add(elevConsoleGroup);
+    // 碰撞箱后撤至东墙侧 [3.72, 3.86]，触控盒前缘在 3.54（留足 18cm 净空避免手臂悬空卡停）
+    const ecColliderObj = new THREE.Group();
+    ecColliderObj.position.set(3.79, 0.72, -1.4);
+    elevCarGroup.add(ecColliderObj);
+    const ecKinematic = { object: ecColliderObj, size: [0.14, 1.44, 0.40], friction: 0.6 };
+    kinematicPlatforms.push(ecKinematic);
+    elev3Kinematics.push(ecKinematic);
 
-  const elevConsoleDoor = {
-    pivot: elevConsoleGroup,
-    leaf: ecTriggerCap,
-    isKeypad: true,
-    promptTag: 'LIFT',
-    normalAxis: 'x',
-    singleFace: -1,
-    onInteract() {
-      helpers.onOpenElevator?.();
-    },
-    buttons: [
-      {
-        face: -1,
-        object: ecTriggerObj,
-        cap: ecTriggerCap,
-        hand: 'left',
-        pressAxis: 'z',
-        pressSign: 1,
+    const elevConsoleDoor = {
+      pivot: elevConsoleGroup,
+      leaf: ecTriggerCap,
+      isKeypad: true,
+      promptTag: 'LIFT',
+      normalAxis: 'x',
+      singleFace: mirrored ? 1 : -1,
+      onInteract() {
+        activeLift = lift;
+        helpers.onOpenElevator?.();
       },
-    ],
-  };
-  doors.push(elevConsoleDoor);
+      buttons: [
+        {
+          face: mirrored ? 1 : -1,
+          object: ecTriggerObj,
+          cap: ecTriggerCap,
+          hand: 'left',
+          pressAxis: 'z',
+          pressSign: 1,
+        },
+      ],
+    };
+    doors.push(elevConsoleDoor);
+    const display = document.createElement('canvas');
+    display.width = 256;
+    display.height = 112;
+    const displayTexture = new THREE.CanvasTexture(display);
+    displayTexture.colorSpace = THREE.SRGBColorSpace;
+    ecScreenMat.color.setHex(0xffffff);
+    ecScreenMat.map = displayTexture;
+    ecScreenMat.emissive.setHex(0x68b5c7);
+    ecScreenMat.emissiveMap = displayTexture;
+    let lastLabel;
+    function setDisplay(label) {
+      if (label === lastLabel) return;
+      lastLabel = label;
+      const ctx = display.getContext('2d');
+      ctx.fillStyle = '#091d27';
+      ctx.fillRect(0, 0, 256, 112);
+      ctx.fillStyle = '#a3e8ef';
+      ctx.font = '20px monospace';
+      ctx.fillText(`LIFT ${lift}  /  LEVEL`, 12, 29);
+      ctx.font = 'bold 45px monospace';
+      ctx.fillText(label, 12, 86);
+      displayTexture.needsUpdate = true;
+    }
+    setDisplay(mirrored ? 'F1' : 'B1');
+    return { elevCarGroup, elev3Kinematics, elevCarSpot, elevConsoleDoor,
+      elevSouthDoorL, elevSouthDoorR, elevNorthDoorL, elevNorthDoorR, setDisplay };
+  }
+  const liftA = buildLiftCabin('A', ELEV3_CZ, elevRoomGroup);
+  const liftB = buildLiftCabin('B', NORTH_CABIN_Z, northLiftGroup, true);
+  const { elevCarGroup, elev3Kinematics, elevCarSpot, elevConsoleDoor,
+    elevSouthDoorL, elevSouthDoorR, elevNorthDoorL, elevNorthDoorR } = liftA;
+
+  // Enclose the viewing window and the north cabin's vertical travel.
+  for (const sx of [-1, 1]) {
+    addBox(`lift-b-shaft-wall-${sx}`, [0.36, 19.8, 8.8], [sx * 4.8, 8.7, NORTH_CABIN_Z], elevWallMat, 2.4,
+      { collide: true, occlude: true, parent: northLiftGroup });
+    addBox(`lift-b-shaft-rail-${sx}`, [0.15, 19.6, 0.16], [sx * 4.58, 8.6, NORTH_CABIN_Z], elevTrimMat, 1.0, { parent: northLiftGroup });
+    for (let y = 1.25; y < 18; y += 2.1) {
+      addBox(`lift-b-shaft-marker-${sx}-${y}`, [0.05, 0.12, 4.8], [sx * 4.56, y, NORTH_CABIN_Z], elevLightPanelMat, 2.4,
+        { parent: northLiftGroup });
+    }
+  }
+  // Split the north shaft rear wall vertically so B1 opens cleanly into the B1 north airlock (y ∈ [0, 4.4]).
+  addBox('lift-b-shaft-wall-rear-upper', [9.2, 14.2, 0.36], [0, 11.5, NORTH_CABIN_Z - 4.33], elevWallMat, 2.4,
+    { collide: true, occlude: true, parent: northLiftGroup });
+  addBox('lift-b-shaft-wall-rear-lower', [9.2, 1.2, 0.36], [0, -0.6, NORTH_CABIN_Z - 4.33], elevWallMat, 2.4,
+    { collide: true, occlude: true, parent: northLiftGroup });
+  // Keep the full-width north shaft door aperture clear at both F1 and B1.
+  for (const sx of [-1, 1]) {
+    addBox(`lift-b-shaft-front-wing-${sx}`, [3.0, 15.2, 0.36],
+      [sx * 3.1, 6.14, NORTH_CABIN_Z + 4.24], elevWallMat, 2.4,
+      { collide: true, occlude: true, parent: northLiftGroup });
+  }
+  // The old y=14.02 placement intruded into the F1 doorway at floor level.
+  // Keep the lintel above the full 3.854m door aperture instead.
+  addBox('lift-b-shaft-front-lintel', [4.0, 0.55, 0.36], [0, 18.16, NORTH_CABIN_Z + 4.24],
+    elevWallMat, 2.4, { collide: true, occlude: true, parent: northLiftGroup });
+  addBox('lift-b-shaft-roof', [9.2, 0.32, 8.8], [0, 19, NORTH_CABIN_Z], elevWallMat, 2.4,
+    { collide: true, occlude: true, parent: northLiftGroup });
+
+
 
   // ------------------------------------------------------------
-  // 5C. 一楼洁净气闸舱（z ∈ [-50.82, -46.24]）+ 明亮洁净一楼大厅（整体北移 4.58m）
+  // 5C. F1 工业控制中庭。保留气闸、电梯接口和 14m 标高。
   // ------------------------------------------------------------
-  const F1_Y = ELEV3_F1_Y;
-  const F1_H = 6.4;
-  const F1_MIN_Z = -68.82;
-  const F1_MAX_Z = -50.82;
-  const F1_MID_Z = (F1_MIN_Z + F1_MAX_Z) * 0.5;
-  const F1_D = F1_MAX_Z - F1_MIN_Z; // 18m
-  const F1_W = 22.0; // x ∈ [-11, +11]
-
-  const f1FloorTex = makeCleanPanelTexture('#e6edf3', '#c6d3de', 4, 6);
-  const f1FloorMat = new THREE.MeshStandardMaterial({
-    map: f1FloorTex,
-    roughness: 0.24,
-    metalness: 0.1,
-  });
-  const f1WallTex = makeCleanPanelTexture('#f2f6fa', '#d8e2eb', 3, 3);
-  const f1WallMat = new THREE.MeshStandardMaterial({
-    map: f1WallTex,
-    roughness: 0.34,
-    metalness: 0.06,
-  });
-  const f1TrimMat = new THREE.MeshStandardMaterial({
-    color: 0xd0dbe6,
-    roughness: 0.22,
-    metalness: 0.72,
-  });
+  // F1 uses a brighter, polymer-clad finish while leaving B1 materials untouched.
+  function f1Pbr(preset, color, roughness, metalness) {
+    const mat = createRobotPbrMaterial(preset);
+    mat.color.setHex(color);
+    mat.roughness = mat.roughnessMap && preset.startsWith('f1') ? 1.0 : roughness;
+    mat.metalness = metalness;
+    return mat;
+  }
+  const f1FloorMat = f1Pbr('f1CleanResin', 0xf6f8fa, 1, 0.01);
+  const f1WallMat = f1Pbr('f1WhitePolymer', 0xffffff, 1, 0.02);
+  const f1TrimMat = f1Pbr('trimSteel', 0x66747e, 0.64, 0.68);
+  const f1FrameMat = f1Pbr('f1WhitePolymer', 0xe9eef2, 1, 0.02);
+  const f1EquipmentMat = f1Pbr('f1LightEquipment', 0xf5f7fa, 1, 0.02);
+  const f1AccentMat = f1Pbr('armOchre', 0xb99a63, 0.82, 0.35);
   const f1SkylightMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    emissive: 0xffffff,
-    emissiveIntensity: 2.0,
-    roughness: 0.15,
+    color: 0xf4faff,
+    emissive: 0xeaf6ff,
+    emissiveIntensity: 3.4,
+    roughness: 0.22,
+    toneMapped: false,
   });
-  const f1WindowMat = new THREE.MeshStandardMaterial({
-    color: 0xe6f5ff,
-    emissive: 0xdaf0ff,
-    emissiveIntensity: 1.35,
-    roughness: 0.12,
+  const f1IndicatorMat = new THREE.MeshStandardMaterial({
+    color: 0x31535a,
+    emissive: 0x61b9c2,
+    emissiveIntensity: 0.38,
+    roughness: 0.65,
   });
 
   // 外侧红色圆按钮立柱控制台（供 F1 大厅外侧气闸门使用，与房间 1/2 外侧红按钮样式一致）
@@ -2600,7 +2676,7 @@ export function buildDrawbridgePuzzleRoom({
     swGroup.add(swObj);
 
     // 碰撞箱后撤至按钮面后方，防止机械臂触碰前被提前阻挡
-    addColliderBox([pos[0], pos[1] + 0.72, pos[2] + 0.14], [0.38, 1.44, 0.24]);
+    addColliderBox([pos[0], pos[1] + 0.72, pos[2] - 0.14 * Math.cos(rotY)], [0.38, 1.44, 0.24]);
     parent.add(swGroup);
     return { swGroup, swObj, swCap, swLedMat: null };
   }
@@ -2610,6 +2686,7 @@ export function buildDrawbridgePuzzleRoom({
     name,
     gateZ,
     transomZ,
+    transomY = 4.04,
     transomFacingZ = -1,
     switchPos,
     switchRotY,
@@ -2618,33 +2695,32 @@ export function buildDrawbridgePuzzleRoom({
     singleFace,
     onCustomInteract,
     isBusy,
+    baseY = F1_Y,
+    doorParent = f1AirlockGroup,
+    switchParent = f1Group,
+    armorMat = f1EquipmentMat,
+    trimMat = f1TrimMat,
   }) {
     const leafW = 2.12;
-    const leafH = 3.86;
+    const leafH = 3.854;
     const leafT = 0.16;
     const pivot = new THREE.Group();
     pivot.name = `${name}-pivot`;
-    pivot.position.set(0, F1_Y, gateZ);
-    f1AirlockGroup.add(pivot);
+    pivot.position.set(0, baseY, gateZ);
+    doorParent.add(pivot);
 
-    const doorArmorMat = new THREE.MeshStandardMaterial({
-      color: 0x9aa8b6,
-      roughness: 0.30,
-      metalness: 0.68,
-    });
+    const doorArmorMat = armorMat;
     const rubberSealMat = new THREE.MeshStandardMaterial({
       color: 0x1b2026,
       roughness: 0.9,
       metalness: 0.12,
     });
     const glassMat = new THREE.MeshStandardMaterial({
-      color: 0xc2e6fa,
-      emissive: 0x2b5e78,
-      emissiveIntensity: 0.22,
-      roughness: 0.14,
-      metalness: 0.22,
+      color: 0xcbd1d5,
+      roughness: 0.34,
+      metalness: 0.04,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.2,
     });
 
     const leaves = [];
@@ -2655,25 +2731,25 @@ export function buildDrawbridgePuzzleRoom({
         doorArmorMat,
       );
       leaf.name = `${name}-leaf-${side < 0 ? 'l' : 'r'}`;
-      leaf.position.set(baseX, leafH / 2, 0);
+      leaf.position.set(baseX, leafH / 2 + 0.003, 0);
       leaf.castShadow = true;
       leaf.receiveShadow = true;
       for (const py of [0.32, 3.48]) {
-        const trim = new THREE.Mesh(new THREE.BoxGeometry(leafW - 0.18, 0.08, leafT + 0.03), f1TrimMat);
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(leafW - 0.18, 0.08, leafT + 0.024), trimMat);
         trim.position.set(0, py - leafH / 2, 0);
         leaf.add(trim);
       }
       const winX = side * -0.52;
-      const winFrame = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.74, leafT + 0.025), f1TrimMat);
+      const winFrame = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.74, leafT + 0.036), trimMat);
       winFrame.position.set(winX, 0.20, 0);
-      const winGlass = new THREE.Mesh(new THREE.BoxGeometry(0.26, 1.62, leafT + 0.04), glassMat);
+      const winGlass = new THREE.Mesh(new THREE.BoxGeometry(0.26, 1.62, leafT + 0.044), glassMat);
       winGlass.position.set(winX, 0.20, 0);
-      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 1.1, 10), f1TrimMat);
-      handle.position.set(side * -0.84, -0.35, -0.12);
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.1, 10), trimMat);
+      handle.position.set(side * -0.84, -0.35, -0.104);
       leaf.add(winFrame, winGlass, handle);
       if (side === -1) {
-        const seal = new THREE.Mesh(new THREE.BoxGeometry(0.05, leafH, leafT + 0.014), rubberSealMat);
-        seal.position.set(leafW / 2 - 0.025, 0, 0);
+        const seal = new THREE.Mesh(new THREE.BoxGeometry(0.044, leafH - 0.006, leafT + 0.014), rubberSealMat);
+        seal.position.set(leafW / 2 - 0.019, 0, 0);
         leaf.add(seal);
       }
       pivot.add(leaf);
@@ -2688,15 +2764,15 @@ export function buildDrawbridgePuzzleRoom({
     }
 
     const transomLocalZ = transomZ - gateZ;
-    const transom = new THREE.Mesh(createBoxGeometryWithWorldUV(4.42, 0.32, 0.24, 1.6), f1TrimMat);
-    transom.position.set(0, 3.96, transomLocalZ);
+    const transom = new THREE.Mesh(createBoxGeometryWithWorldUV(4.42, 0.28, 0.14, 1.6), trimMat);
+    transom.position.set(0, transomY, transomLocalZ);
     pivot.add(transom);
     const closedLedMat = new THREE.MeshStandardMaterial({ color: 0xffaa33, emissive: 0xff8811, emissiveIntensity: 2.1, roughness: 0.25 });
     const movingLedMat = new THREE.MeshStandardMaterial({ color: 0x44ddff, emissive: 0x22c8ff, emissiveIntensity: 0.1, roughness: 0.25 });
     const openLedMat = new THREE.MeshStandardMaterial({ color: 0x44f59e, emissive: 0x1ee082, emissiveIntensity: 0.1, roughness: 0.25 });
     for (const [lx, mat] of [[-0.52, closedLedMat], [0, movingLedMat], [0.52, openLedMat]]) {
       const strip = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.04), mat);
-      strip.position.set(lx, 3.96, transomLocalZ + transomFacingZ * 0.14);
+      strip.position.set(lx, transomY, transomLocalZ + transomFacingZ * 0.092);
       pivot.add(strip);
     }
 
@@ -2705,7 +2781,7 @@ export function buildDrawbridgePuzzleRoom({
         name: `${name}-switch`,
         pos: switchPos,
         rotY: switchRotY,
-        parent: f1Group,
+        parent: switchParent,
         statusLights: {
           closed: closedLedMat,
           moving: movingLedMat,
@@ -2716,7 +2792,7 @@ export function buildDrawbridgePuzzleRoom({
         name: `${name}-switch`,
         pos: switchPos,
         rotY: switchRotY,
-        parent: f1AirlockGroup,
+        parent: doorParent,
       });
 
     const doorDef = {
@@ -2755,139 +2831,349 @@ export function buildDrawbridgePuzzleRoom({
     return doorDef;
   }
 
-  // F1 气闸舱结构（z ∈ [-50.82, -46.24]，y = 14.0；侧墙与天花留 2mm 净隙不与门洞口袋墙皮重合）
-  addBox('f1-elev3-sill', [4.2, 0.36, 0.056], [0, F1_Y - 0.182, -46.25], f1TrimMat, 1.4, { collide: true, shapeType: 'platform', parent: f1AirlockGroup });
-  addBox('f1-airlock-floor', [6.0, 0.4, 4.58], [0, F1_Y - 0.2, -48.53], f1FloorMat, 2.4, { occlude: true, collide: true, shapeType: 'platform', parent: f1AirlockGroup });
-  addBox('f1-airlock-ceiling', [6.4, 0.4, 3.416], [0, F1_Y + 4.6, -48.55], f1WallMat, 2.4, { occlude: true, isWall: true, parent: f1AirlockGroup });
-  addBox('f1-airlock-wall-west', [0.4, 4.4, 3.416], [-3.2, F1_Y + 2.2, -48.55], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
-  addBox('f1-airlock-wall-east', [0.4, 4.4, 3.416], [3.2, F1_Y + 2.2, -48.55], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+  const f1Spots = [];
+  function buildF1Airlock(floorId, north) {
+    const mapZ = (z) => north ? F1_MIN_Z + F1_MAX_Z - z : z;
+    const airlockBox = (name, size, [x, y, z], mat, tile, opts) =>
+      addBox(north ? `${name}-north` : name, size, [x, y, mapZ(z)], mat, tile, opts);
+    const addGate = (def) => buildCleanAirlockDoor({
+      ...def,
+      name: north ? `${def.name}-north` : def.name,
+      gateZ: mapZ(def.gateZ),
+      transomZ: mapZ(def.transomZ),
+      transomFacingZ: north ? -def.transomFacingZ : def.transomFacingZ,
+      switchPos: [def.switchPos[0], def.switchPos[1], mapZ(def.switchPos[2])],
+      switchRotY: north && def.normalAxis === 'z' ? Math.PI - def.switchRotY : def.switchRotY,
+      singleFace: north && def.normalAxis === 'z' ? -def.singleFace : def.singleFace,
+    });
+    // A 4mm flush sill bridges the 2cm visual seam without a raised collider.
+    airlockBox('f1-elev3-sill', [4.2, 0.004, 0.04], [0, F1_Y - 0.001, -46.23], f1TrimMat, 1.4, { collide: true, shapeType: 'platform', parent: f1AirlockGroup });
+    airlockBox('f1-airlock-floor', [6.0, 0.4, F1_AIRLOCK_D], [0, F1_Y - 0.2, -48.53], f1FloorMat, 2.4, { occlude: true, collide: true, shapeType: 'platform', parent: f1AirlockGroup });
+    airlockBox('f1-airlock-ceiling', [6.4, 0.4, 3.416], [0, F1_Y + 4.6, -48.55], f1WallMat, 2.4, { occlude: true, isWall: true, parent: f1AirlockGroup });
+    airlockBox('f1-airlock-wall-west', [0.4, 4.4, 3.416], [-3.2, F1_Y + 2.2, -48.55], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+    airlockBox('f1-airlock-wall-east', [0.4, 4.4, 3.416], [3.2, F1_Y + 2.2, -48.55], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
 
-  // F1 电梯侧门洞口袋（z ≈ -46.55；密封条与门饰条 ±0.095 及墙皮 ±2.00 留足净隙零 Z-fighting）
-  addBox('f1-pocket1-west-s', [3.4, 4.4, 0.08], [-3.7, F1_Y + 2.2, -46.32], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
-  addBox('f1-pocket1-east-s', [3.4, 4.4, 0.08], [3.7, F1_Y + 2.2, -46.32], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
-  addBox('f1-pocket1-west-n', [3.4, 4.4, 0.10], [-3.7, F1_Y + 2.2, -46.79], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
-  addBox('f1-pocket1-east-n', [3.4, 4.4, 0.10], [3.7, F1_Y + 2.2, -46.79], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
-  addBox('f1-pocket1-lintel', [4.0, 0.54, 0.56], [0, F1_Y + 4.13, -46.56], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+    // F1 电梯侧门洞口袋（z ≈ -46.55；密封条与门饰条 ±0.095 及墙皮 ±2.00 留足净隙零 Z-fighting）
+    airlockBox('f1-pocket1-west-s', [3.4, 4.4, 0.08], [-3.7, F1_Y + 2.2, -46.32], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+    airlockBox('f1-pocket1-east-s', [3.4, 4.4, 0.08], [3.7, F1_Y + 2.2, -46.32], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+    airlockBox('f1-pocket1-west-n', [3.4, 4.4, 0.10], [-3.7, F1_Y + 2.2, -46.79], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+    airlockBox('f1-pocket1-east-n', [3.4, 4.4, 0.10], [3.7, F1_Y + 2.2, -46.79], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+    airlockBox('f1-pocket1-lintel', [4.0, 0.54, 0.56], [0, F1_Y + 4.13, -46.56], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+    for (const [tagX, sx] of [['w', -1.979], ['e', 1.979]]) {
+      airlockBox(`f1-pocket1-seal-${tagX}-s`, [0.038, 3.854, 0.082], [sx, F1_Y + 1.93, -46.403], f1TrimMat, 1.0, { collide: true, occlude: false, parent: f1AirlockGroup });
+      airlockBox(`f1-pocket1-seal-${tagX}-n`, [0.038, 3.854, 0.056], [sx, F1_Y + 1.93, -46.710], f1TrimMat, 1.0, { collide: true, occlude: false, parent: f1AirlockGroup });
+    }
+
+    // F1 大厅侧门洞口袋（z ≈ -50.54）
+    airlockBox('f1-pocket2-west-s', [3.4, 4.4, 0.10], [-3.7, F1_Y + 2.2, -50.31], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+    airlockBox('f1-pocket2-east-s', [3.4, 4.4, 0.10], [3.7, F1_Y + 2.2, -50.31], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+    airlockBox('f1-pocket2-lintel', [4.0, 0.54, 0.10], [0, F1_Y + 4.13, -50.31], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+    for (const [tagX, sx] of [['w', -1.979], ['e', 1.979]]) {
+      airlockBox(`f1-pocket2-seal-${tagX}-s`, [0.038, 3.854, 0.072], [sx, F1_Y + 1.93, -50.398], f1TrimMat, 1.0, { collide: true, occlude: false, parent: f1AirlockGroup });
+      airlockBox(`f1-pocket2-seal-${tagX}-n`, [0.038, 3.854, 0.024], [sx, F1_Y + 1.93, -50.686], f1TrimMat, 1.0, { collide: true, occlude: false, parent: f1AirlockGroup });
+    }
+
+    const elevDoor = addGate({
+      name: 'f1-airlock-gate-elev',
+      gateZ: -46.55,
+      transomZ: -46.914,
+      transomY: 4.04,
+      transomFacingZ: -1,
+      switchPos: [2.92, F1_Y, -47.90],
+      switchRotY: -Math.PI / 2,
+      switchStyle: 'pad',
+      normalAxis: 'x',
+      singleFace: -1,
+      onCustomInteract: () => { activeLift = north ? 'B' : 'A'; handleAirlockInnerInteract(floorId); },
+      isBusy: () => isFloorAirlockBusy(floorId),
+    });
+    const outerDoor = addGate({
+      name: 'f1-airlock-gate-hall',
+      gateZ: -50.54,
+      transomZ: -50.894,
+      transomY: 4.14,
+      transomFacingZ: -1,
+      switchPos: [-2.85, F1_Y, -51.30],
+      switchRotY: Math.PI,
+      switchStyle: 'red-pedestal',
+      normalAxis: 'z',
+      singleFace: -1,
+      onCustomInteract: () => { activeLift = north ? 'B' : 'A'; handleAirlockOuterInteract(floorId); },
+      isBusy: () => isFloorAirlockBusy(floorId),
+    });
+
+    // Keep the existing six upper-floor light slots, with matched bake/runtime powers.
+    airlockBox('f1-airlock-lamp-trim', [2.4, 0.03, 1.0], [0, F1_Y + 4.374, -48.55], f1TrimMat, 1.6, { parent: f1AirlockGroup });
+    airlockBox('f1-airlock-lamp-diffuser', [2.2, 0.02, 0.8], [0, F1_Y + 4.348, -48.55], f1SkylightMat, 1.6, { parent: f1AirlockGroup });
+    const f1AirlockSpot = new THREE.SpotLight(0xe3f0f6, 0, 8.5, Math.PI / 3.2, 0.65, 1.0);
+    f1AirlockSpot.position.set(0, F1_Y + 4.28, mapZ(-48.55));
+    f1AirlockSpot.target.position.set(0, F1_Y, mapZ(-48.55));
+    puzzleLightsGroup.add(f1AirlockSpot, f1AirlockSpot.target);
+    f1Spots.push({ light: f1AirlockSpot, intensity: 24 });
+    hybridLights.push({
+      light: f1AirlockSpot,
+      near: 0.3,
+      far: 8.5,
+      bias: 0.0005,
+      normalBias: 0.03,
+      sourceRadius: 0.24,
+      bakeIntensity: 24,
+      roomZone: 'f1',
+      label: `f1-airlock-spot-${floorId}`,
+    });
+
+    // Retain the 20mm floor reveal and separate the coplanar trims by 4mm.
+    const skirtTop = 0.42, skirtBottom = 0.02;
+    const ribBottom = skirtTop + 0.004, ribTop = 4.0;
+    for (const sx of [-1, 1]) {
+      airlockBox(`f1-airlock-skirt-${sx}`, [0.10, skirtTop - skirtBottom, 3.32], [sx * 2.94, F1_Y + (skirtTop + skirtBottom) / 2, -48.55], f1FrameMat, 1.2, { collide: true, parent: f1AirlockGroup });
+      airlockBox(`f1-airlock-guide-${sx}`, [0.045, 0.012, 3.20], [sx * 1.60, F1_Y + 0.016, -48.55], f1AccentMat, 1.2, { parent: f1AirlockGroup });
+      for (const z of [-47.55, -49.5]) {
+        airlockBox(`f1-airlock-rib-${sx}-${z}`, [0.10, ribTop - ribBottom, 0.14], [sx * 2.94, F1_Y + (ribTop + ribBottom) / 2, z], f1TrimMat, 1.5, { collide: true, occlude: true, parent: f1AirlockGroup });
+      }
+      airlockBox(`f1-airlock-status-${sx}`, [0.025, 0.065, 1.6], [sx * 2.88, F1_Y + 2.7, -48.55], f1IndicatorMat, 1.0, { parent: f1AirlockGroup });
+    }
+
+
+    return { elevDoor, outerDoor, phase: 'idle' };
+  }
+  const southAirlock = buildF1Airlock('F1', false);
+  const northAirlock = buildF1Airlock('F1North', true);
+  const { elevDoor: f1ElevDoorDef, outerDoor: f1OuterDoorDef } = southAirlock;
+
+  // B1 North Airlock (z ∈ [-96.00, -91.42], y = 0) connecting Lift B's north door to the Machinery Hall.
+  const b1nCenterZ = (B1_NORTH_AIRLOCK_START_Z + B1_NORTH_AIRLOCK_END_Z) / 2; // -93.71
+  const b1NorthFloor = addBox('b1-north-airlock-floor', [6.0, 0.4, F1_AIRLOCK_D], [0, -0.2, b1nCenterZ], floorMat, 2.4,
+    { occlude: true, collide: true, shapeType: 'platform', parent: b1NorthAirlockGroup });
+  applyFloorWorldUV(b1NorthFloor.geometry, 0, b1nCenterZ, 2.4);
+  addBox('b1-north-elev-sill', [4.2, 0.004, 0.04], [0, 0.002, B1_NORTH_AIRLOCK_START_Z - 0.02], darkSteelMat, 1.4,
+    { collide: true, shapeType: 'platform', parent: b1NorthAirlockGroup });
+  addBox('b1-north-airlock-ceiling', [6.4, 0.4, 3.42], [0, 4.6, b1nCenterZ], darkSteelMat, 2.4,
+    { occlude: true, isWall: true, parent: b1NorthAirlockGroup });
+  addBox('b1-north-airlock-wall-west', [0.4, 4.4, 3.42], [-3.2, 2.2, b1nCenterZ], wallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
+  addBox('b1-north-airlock-wall-east', [0.4, 4.4, 3.42], [3.2, 2.2, b1nCenterZ], wallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
+
+  // Pocket 1 (Lift B B1 side, z ≈ -91.75)
+  addBox('b1-north-pocket1-west-s', [2.6, 4.4, 0.08], [-3.3, 2.2, B1_NORTH_AIRLOCK_START_Z - 0.10], elevWallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
+  addBox('b1-north-pocket1-east-s', [2.6, 4.4, 0.08], [3.3, 2.2, B1_NORTH_AIRLOCK_START_Z - 0.10], elevWallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
+  addBox('b1-north-pocket1-west-n', [2.6, 4.4, 0.10], [-3.3, 2.2, B1_NORTH_AIRLOCK_START_Z - 0.57], wallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
+  addBox('b1-north-pocket1-east-n', [2.6, 4.4, 0.10], [3.3, 2.2, B1_NORTH_AIRLOCK_START_Z - 0.57], wallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
+  addBox('b1-north-pocket1-lintel', [4.0, 0.54, 0.56], [0, 4.13, B1_NORTH_AIRLOCK_START_Z - 0.33], wallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
   for (const [tagX, sx] of [['w', -1.979], ['e', 1.979]]) {
-    addBox(`f1-pocket1-seal-${tagX}-s`, [0.038, 3.856, 0.088], [sx, F1_Y + 1.93, -46.406], f1TrimMat, 1.0, { collide: false, occlude: false, parent: f1AirlockGroup });
-    addBox(`f1-pocket1-seal-${tagX}-n`, [0.038, 3.856, 0.088], [sx, F1_Y + 1.93, -46.694], f1TrimMat, 1.0, { collide: false, occlude: false, parent: f1AirlockGroup });
+    addBox(`b1-north-pocket1-seal-${tagX}-s`, [0.038, 3.854, 0.082], [sx, 1.93, B1_NORTH_AIRLOCK_START_Z - 0.18], elevTrimMat, 1.0,
+      { collide: true, occlude: false, parent: b1NorthAirlockGroup });
+    addBox(`b1-north-pocket1-seal-${tagX}-n`, [0.038, 3.854, 0.056], [sx, 1.93, B1_NORTH_AIRLOCK_START_Z - 0.49], elevTrimMat, 1.0,
+      { collide: true, occlude: false, parent: b1NorthAirlockGroup });
   }
 
-  // F1 大厅侧门洞口袋（z ≈ -50.54）
-  addBox('f1-pocket2-west-s', [3.4, 4.4, 0.10], [-3.7, F1_Y + 2.2, -50.31], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
-  addBox('f1-pocket2-east-s', [3.4, 4.4, 0.10], [3.7, F1_Y + 2.2, -50.31], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
-  addBox('f1-pocket2-lintel', [4.0, 0.54, 0.10], [0, F1_Y + 4.13, -50.31], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1AirlockGroup });
+  // Pocket 2 (Machinery Hall side, z ≈ -95.70, outer edge flush at -96.00)
+  addBox('b1-north-pocket2-west-s', [2.4, 4.4, 0.08], [-3.2, 2.2, B1_NORTH_AIRLOCK_END_Z + 0.54], wallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
+  addBox('b1-north-pocket2-east-s', [2.4, 4.4, 0.08], [3.2, 2.2, B1_NORTH_AIRLOCK_END_Z + 0.54], wallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
+  addBox('b1-north-pocket2-west-n', [2.4, 4.4, 0.10], [-3.2, 2.2, B1_NORTH_AIRLOCK_END_Z + 0.05], wallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
+  addBox('b1-north-pocket2-east-n', [2.4, 4.4, 0.10], [3.2, 2.2, B1_NORTH_AIRLOCK_END_Z + 0.05], wallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
+  addBox('b1-north-pocket2-lintel', [4.0, 0.54, 0.58], [0, 4.13, B1_NORTH_AIRLOCK_END_Z + 0.30], wallMat, 2.4,
+    { occlude: true, collide: true, isWall: true, parent: b1NorthAirlockGroup });
   for (const [tagX, sx] of [['w', -1.979], ['e', 1.979]]) {
-    addBox(`f1-pocket2-seal-${tagX}-s`, [0.038, 3.856, 0.078], [sx, F1_Y + 1.93, -50.401], f1TrimMat, 1.0, { collide: false, occlude: false, parent: f1AirlockGroup });
-    addBox(`f1-pocket2-seal-${tagX}-n`, [0.038, 3.856, 0.058], [sx, F1_Y + 1.93, -50.669], f1TrimMat, 1.0, { collide: false, occlude: false, parent: f1AirlockGroup });
+    addBox(`b1-north-pocket2-seal-${tagX}-s`, [0.038, 3.854, 0.082], [sx, 1.93, B1_NORTH_AIRLOCK_END_Z + 0.45], elevTrimMat, 1.0,
+      { collide: true, occlude: false, parent: b1NorthAirlockGroup });
+    addBox(`b1-north-pocket2-seal-${tagX}-n`, [0.038, 3.854, 0.056], [sx, 1.93, B1_NORTH_AIRLOCK_END_Z + 0.14], elevTrimMat, 1.0,
+      { collide: true, occlude: false, parent: b1NorthAirlockGroup });
   }
 
-  f1ElevDoorDef = buildCleanAirlockDoor({
-    name: 'f1-airlock-gate-elev',
-    gateZ: -46.55,
-    transomZ: -46.88,
+  const machineryHall = buildMachineryHall({
+    group,
+    occluders,
+    physicsShapes,
+    roomObjects,
+    walls,
+    roomId: 'machinery',
+    materials: {
+      wallMat, floorMat, grateMat, pipeMat, pipeRustMat,
+      rustHeavyMat, rustDarkMat, darkSteelMat,
+      trimSteelMat: materials.trimSteelMat ?? elevTrimMat,
+      ochreMat,
+      redValveMat: materials.redValveMat ?? ochreMat,
+      amberStripMat: materials.amberStripMat ?? ochreMat,
+      standbyBulbMat: materials.standbyBulbMat ?? elevLightPanelMat,
+    },
+    helpers: { applyFloorWorldUV, addColliderBox },
+    zOffset: MACHINERY_Z_OFFSET,
+    connectAirlock: true,
+    lightsParent: puzzleLightsGroup,
+  });
+
+  const b1NorthDoorArmorMat = new THREE.MeshStandardMaterial({
+    color: 0x6c7784,
+    roughness: 0.36,
+    metalness: 0.72,
+  });
+  const b1NorthElevDoorDef = buildCleanAirlockDoor({
+    name: 'b1-north-airlock-gate-elev',
+    gateZ: B1_NORTH_AIRLOCK_START_Z - 0.33,
+    transomZ: B1_NORTH_AIRLOCK_START_Z - 0.69,
+    transomY: 4.04,
     transomFacingZ: -1,
-    switchPos: [2.92, F1_Y, -47.90],
+    switchPos: [2.92, 0, b1nCenterZ + 0.62],
     switchRotY: -Math.PI / 2,
     switchStyle: 'pad',
     normalAxis: 'x',
     singleFace: -1,
-    onCustomInteract: () => handleAirlockInnerInteract('F1'),
-    isBusy: () => isFloorAirlockBusy('F1'),
+    baseY: 0,
+    doorParent: b1NorthAirlockGroup,
+    switchParent: b1NorthAirlockGroup,
+    armorMat: b1NorthDoorArmorMat,
+    trimMat: elevTrimMat,
+    onCustomInteract: () => { activeLift = 'B'; handleAirlockInnerInteract('B1North'); },
+    isBusy: () => isFloorAirlockBusy('B1North'),
   });
-  f1OuterDoorDef = buildCleanAirlockDoor({
-    name: 'f1-airlock-gate-hall',
-    gateZ: -50.54,
-    transomZ: -50.88,
+  const b1NorthOuterDoorDef = buildCleanAirlockDoor({
+    name: 'b1-north-airlock-gate-hall',
+    gateZ: B1_NORTH_AIRLOCK_END_Z + 0.30,
+    transomZ: B1_NORTH_AIRLOCK_END_Z - 0.06,
+    transomY: 4.14,
     transomFacingZ: -1,
-    switchPos: [-2.85, F1_Y, -51.30],
+    switchPos: [-2.85, 0, B1_NORTH_AIRLOCK_END_Z - 0.45],
     switchRotY: Math.PI,
     switchStyle: 'red-pedestal',
     normalAxis: 'z',
     singleFace: -1,
-    onCustomInteract: () => handleAirlockOuterInteract('F1'),
-    isBusy: () => isFloorAirlockBusy('F1'),
+    baseY: 0,
+    doorParent: b1NorthAirlockGroup,
+    switchParent: machineryHall.hallGroup,
+    armorMat: b1NorthDoorArmorMat,
+    trimMat: elevTrimMat,
+    onCustomInteract: () => { activeLift = 'B'; handleAirlockOuterInteract('B1North'); },
+    isBusy: () => isFloorAirlockBusy('B1North'),
   });
 
-  // F1 气闸嵌入式平齐吸顶灯（复用原第 6 盏 F1 灯光槽位，确保全场景 SpotLight 总数仍为 20）
-  const f1Spots = [];
-  addBox('f1-airlock-lamp-trim', [2.4, 0.03, 1.0], [0, F1_Y + 4.407, -48.55], f1TrimMat, 1.6, { parent: f1AirlockGroup });
-  addBox('f1-airlock-lamp-diffuser', [2.2, 0.02, 0.8], [0, F1_Y + 4.401, -48.55], f1SkylightMat, 1.6, { parent: f1AirlockGroup });
-  const f1AirlockSpot = new THREE.SpotLight(0xf8fbff, 0, 8.5, Math.PI / 2.6, 0.58, 1.4);
-  f1AirlockSpot.position.set(0, F1_Y + 4.32, -48.55);
-  f1AirlockSpot.target.position.set(0, F1_Y, -48.55);
-  puzzleLightsGroup.add(f1AirlockSpot, f1AirlockSpot.target);
-  f1Spots.push(f1AirlockSpot);
-  hybridLights.push({
-    light: f1AirlockSpot,
-    near: 0.3,
-    far: 8.5,
-    bias: 0.0005,
-    normalBias: 0.03,
-    sourceRadius: 0.24,
-    roomZone: 'f1',
-    label: 'f1-airlock-spot',
+  const b1NorthAirlockLampMat = new THREE.MeshStandardMaterial({
+    color: 0xdceeff, emissive: 0xdceeff, emissiveIntensity: 0, roughness: 0.3,
+  });
+  addBox('b1-north-airlock-lamp-bezel', [1.84, 0.03, 0.66], [0, 4.407, b1nCenterZ], darkSteelMat, 1.2,
+    { parent: b1NorthAirlockGroup });
+  addBox('b1-north-airlock-lamp-panel', [1.60, 0.02, 0.46], [0, 4.401, b1nCenterZ], b1NorthAirlockLampMat, 1.2,
+    { parent: b1NorthAirlockGroup });
+  const b1NorthAirlockSpot = new THREE.PointLight(0xdceeff, 0, 5.8, 2.0);
+  b1NorthAirlockSpot.position.set(0, 4.1, b1nCenterZ);
+  puzzleLightsGroup.add(b1NorthAirlockSpot);
+  const b1NorthAirlock = { floor: 'B1', outerDoor: b1NorthOuterDoorDef, elevDoor: b1NorthElevDoorDef, phase: 'idle' };
+
+  const atrium = createF1Atrium({
+    parent: f1Group, addBox, addColliderBox, addHull, occluders, puzzleLightsGroup, hybridLights, f1Spots,
+    materials: { floor: f1FloorMat, wall: f1WallMat, frame: f1FrameMat, trim: f1TrimMat,
+      equipment: f1EquipmentMat, accent: f1AccentMat, diffuser: f1SkylightMat, indicator: f1IndicatorMat },
   });
 
-  addBox('f1-floor', [F1_W, 0.4, F1_D], [0, F1_Y - 0.2, F1_MID_Z], f1FloorMat, 3.0, { occlude: true, collide: true, shapeType: 'platform', parent: f1Group });
-  addBox('f1-ceiling', [F1_W + 0.8, 0.4, F1_D + 0.8], [0, F1_Y + F1_H + 0.2, F1_MID_Z], f1WallMat, 3.6, { occlude: true, isWall: true, parent: f1Group });
-  addBox('f1-wall-north', [F1_W + 0.8, F1_H, 0.4], [0, F1_Y + F1_H / 2, F1_MIN_Z - 0.2], f1WallMat, 3.6, { occlude: true, collide: true, isWall: true, parent: f1Group });
-  addBox('f1-wall-west', [0.4, F1_H, F1_D], [-F1_W / 2 - 0.2, F1_Y + F1_H / 2, F1_MID_Z], f1WallMat, 3.6, { occlude: true, collide: true, isWall: true, parent: f1Group });
-  addBox('f1-wall-east', [0.4, F1_H, F1_D], [F1_W / 2 + 0.2, F1_Y + F1_H / 2, F1_MID_Z], f1WallMat, 3.6, { occlude: true, collide: true, isWall: true, parent: f1Group });
-  // 南墙兼作 F1 气闸大厅侧门洞北墙皮（z ∈ [-50.82, -50.70]）
-  addBox('f1-wall-south-w', [9.0, F1_H, 0.12], [-6.5, F1_Y + F1_H / 2, -50.76], f1WallMat, 3.2, { occlude: true, collide: true, isWall: true, parent: f1Group });
-  addBox('f1-wall-south-e', [9.0, F1_H, 0.12], [6.5, F1_Y + F1_H / 2, -50.76], f1WallMat, 3.2, { occlude: true, collide: true, isWall: true, parent: f1Group });
-  addBox('f1-wall-south-lintel', [4.0, F1_H - 3.86, 0.56], [0, F1_Y + 3.86 + (F1_H - 3.86) / 2, -50.54], f1WallMat, 2.4, { occlude: true, collide: true, isWall: true, parent: f1Group });
-  // 银色气闸门套（贴合 F1 大厅室内侧 z = -50.90，竖框止于横框底边 3.81 消除角部重叠闪烁）
-  addBox('f1-door-trim-w', [0.18, 3.81, 0.14], [-2.08, F1_Y + 1.905, F1_MAX_Z - 0.08], f1TrimMat, 1.0, { parent: f1Group });
-  addBox('f1-door-trim-e', [0.18, 3.81, 0.14], [2.08, F1_Y + 1.905, F1_MAX_Z - 0.08], f1TrimMat, 1.0, { parent: f1Group });
-  addBox('f1-door-trim-t', [4.34, 0.18, 0.14], [0, F1_Y + 3.9, F1_MAX_Z - 0.08], f1TrimMat, 1.2, { parent: f1Group });
-
-  // 洁净立柱
-  for (const cx of [-6.8, 6.8]) {
-    for (const cz of [-55.6, -63.6]) {
-      addBox(`f1-col-${cx}-${cz}`, [0.72, F1_H, 0.72], [cx, F1_Y + F1_H / 2, cz], f1WallMat, 2.0, { occlude: true, collide: true, parent: f1Group });
-      addBox(`f1-col-base-${cx}-${cz}`, [0.84, 0.26, 0.84], [cx, F1_Y + 0.13, cz], f1TrimMat, 1.0, { parent: f1Group });
-    }
-  }
-
-  // 北墙落地背光采光窗
-  for (const wx of [-6.6, 0, 6.6]) {
-    addBox(`f1-window-${wx}`, [4.6, 4.4, 0.08], [wx, F1_Y + 2.9, F1_MIN_Z + 0.04], f1WindowMat, 2.0, { parent: f1Group });
-    addBox(`f1-win-frame-${wx}`, [4.84, 0.16, 0.16], [wx, F1_Y + 0.68, F1_MIN_Z + 0.06], f1TrimMat, 1.0, { parent: f1Group });
-    addBox(`f1-win-top-${wx}`, [4.84, 0.16, 0.16], [wx, F1_Y + 5.12, F1_MIN_Z + 0.06], f1TrimMat, 1.0, { parent: f1Group });
-  }
-
-  // 嵌入式明亮天窗灯板 + 5 盏大厅广角日光 SpotLight（仅 F1 附近按高度渐亮，B1 时为 0）
-  for (const [lx, lz] of [
-    [-5.5, -55.4], [5.5, -55.4],
-    [0, -59.8],
-    [-5.5, -64.1], [5.5, -64.1],
-  ]) {
-    addBox(`f1-skylight-trim-${lx}-${lz}`, [4.0, 0.03, 1.8], [lx, F1_Y + F1_H + 0.007, lz], f1TrimMat, 2.0, { parent: f1Group });
-    addBox(`f1-skylight-${lx}-${lz}`, [3.8, 0.02, 1.6], [lx, F1_Y + F1_H + 0.001, lz], f1SkylightMat, 2.0, { parent: f1Group });
-    const f1Spot = new THREE.SpotLight(0xf8fbff, 0, 13.5, Math.PI / 2.05, 0.65, 1.4);
-    f1Spot.position.set(lx, F1_Y + F1_H - 0.08, lz);
-    f1Spot.target.position.set(lx, F1_Y, lz);
-    puzzleLightsGroup.add(f1Spot, f1Spot.target);
-    f1Spots.push(f1Spot);
-    hybridLights.push({
-      light: f1Spot,
-      near: 0.4,
-      far: 14.0,
-      bias: 0.0005,
-      normalBias: 0.035,
-      sourceRadius: 0.32,
-      roomZone: 'f1',
-      label: `f1-spot-${lx}-${lz}`,
-    });
-  }
-
-  // 统一 B1 / F1 气闸互锁 + 电梯轿厢状态机
+  // 统一 B1 / F1 / B1North / F1North 气闸互锁 + 电梯轿厢状态机
   floorAirlocks = {
     B1: { floor: 'B1', outerDoor: b1OuterDoorDef, elevDoor: b1ElevDoorDef, phase: 'idle' },
-    F1: { floor: 'F1', outerDoor: f1OuterDoorDef, elevDoor: f1ElevDoorDef, phase: 'idle' },
+    F1: southAirlock,
+    F1North: northAirlock,
+    B1North: b1NorthAirlock,
   };
+
+  let northFloor = 'F1';
+  let northTargetFloor = 'F1';
+  let northPhase = 'idle'; // 'idle' | 'closing' | 'moving' | 'opening'
+  let northTime = 0;
+  let northStartY = F1_Y;
+  let northTargetY = F1_Y;
+  let northY = F1_Y;
+  // Lift B is rotated 180° around Y:
+  //   elevNorthDoorL/R (local -Z) is on world +Z (south / F1 side).
+  //   elevSouthDoorL/R (local +Z) is on world -Z (north / B1 side).
+  let northSouthAnim = 0;
+  let northSouthTarget = 0;
+  let northSouthOpen = 0;
+  let northNorthAnim = 0;
+  let northNorthTarget = 0;
+  let northNorthOpen = 0;
+
+  function syncNorthLift(immediate = false) {
+    const {
+      elevCarGroup: car, elevCarSpot: spot,
+      elevNorthDoorL: f1Left, elevNorthDoorR: f1Right,
+      elevSouthDoorL: b1Left, elevSouthDoorR: b1Right,
+    } = liftB;
+    car.position.y = northY;
+    f1Left.position.x = -1.02 - northSouthOpen * ELEV3_DOOR_OPEN_DIST;
+    f1Right.position.x = 1.02 + northSouthOpen * ELEV3_DOOR_OPEN_DIST;
+    b1Left.position.x = -1.02 - northNorthOpen * ELEV3_DOOR_OPEN_DIST;
+    b1Right.position.x = 1.02 + northNorthOpen * ELEV3_DOOR_OPEN_DIST;
+    spot.position.set(0, northY + ELEV3_H - 0.12, NORTH_CABIN_Z);
+    spot.target.position.set(0, northY, NORTH_CABIN_Z);
+    car.updateMatrixWorld(true);
+    for (const entry of liftB.elev3Kinematics) entry.sync?.(immediate);
+    liftB.elevConsoleDoor.paused = northPhase !== 'idle';
+  }
+
+  function stepNorthLift(dt) {
+    const step = dt / ELEV3_DOOR_TIME;
+    if (northSouthAnim < northSouthTarget) northSouthAnim = Math.min(northSouthTarget, northSouthAnim + step);
+    else if (northSouthAnim > northSouthTarget) northSouthAnim = Math.max(northSouthTarget, northSouthAnim - step);
+    if (northNorthAnim < northNorthTarget) northNorthAnim = Math.min(northNorthTarget, northNorthAnim + step);
+    else if (northNorthAnim > northNorthTarget) northNorthAnim = Math.max(northNorthTarget, northNorthAnim - step);
+    northSouthOpen = easeDoor(northSouthAnim);
+    northNorthOpen = easeDoor(northNorthAnim);
+
+    if (northPhase === 'closing') {
+      const curAl = floorAirlocks[northFloor === 'F1' ? 'F1North' : 'B1North'];
+      if (northFloor === 'F1') northSouthTarget = 0;
+      else northNorthTarget = 0;
+      attachedDoorController?.setDoorTarget(curAl.elevDoor, false);
+      const closed = attachedDoorController?.getDoorState(curAl.elevDoor).isClosed ?? true;
+      const curAnim = northFloor === 'F1' ? northSouthAnim : northNorthAnim;
+      if (curAnim <= 0.001 && closed) {
+        northPhase = 'moving';
+        northTime = 0;
+      }
+    } else if (northPhase === 'moving') {
+      northTime += dt;
+      const t = Math.min(1, northTime / ELEV3_RIDE_DURATION);
+      const eased = THREE.MathUtils.smootherstep(t, 0, 1);
+      northY = THREE.MathUtils.lerp(northStartY, northTargetY, eased);
+      if (t >= 1) {
+        northFloor = northTargetFloor;
+        const dstAl = floorAirlocks[northFloor === 'F1' ? 'F1North' : 'B1North'];
+        attachedDoorController?.setDoorTarget(dstAl.outerDoor, false);
+        northPhase = 'opening';
+        northTime = 0;
+      }
+    } else if (northPhase === 'opening') {
+      const dstAl = floorAirlocks[northFloor === 'F1' ? 'F1North' : 'B1North'];
+      const outerState = attachedDoorController?.getDoorState(dstAl.outerDoor);
+      if (outerState && !outerState.isClosed) {
+        attachedDoorController.setDoorTarget(dstAl.outerDoor, false);
+        if (northFloor === 'F1') northSouthTarget = 0;
+        else northNorthTarget = 0;
+        attachedDoorController.setDoorTarget(dstAl.elevDoor, false);
+      } else {
+        if (northFloor === 'F1') northSouthTarget = 1;
+        else northNorthTarget = 1;
+        attachedDoorController?.setDoorTarget(dstAl.elevDoor, true);
+        const lobbyOpen = attachedDoorController?.getDoorState(dstAl.elevDoor).isOpen ?? true;
+        const curAnim = northFloor === 'F1' ? northSouthAnim : northNorthAnim;
+        if (curAnim >= 0.999 && lobbyOpen) {
+          northPhase = 'idle';
+          northTime = 0;
+        }
+      }
+    }
+    liftB.setDisplay(northPhase === 'moving' ? `${northFloor} > ${northTargetFloor}` : northFloor);
+    syncNorthLift(false);
+    return null;
+  }
 
   let elev3Floor = 'B1';
   let elev3TargetFloor = 'B1';
@@ -2908,15 +3194,21 @@ export function buildDrawbridgePuzzleRoom({
   }
 
   function getCabinTarget(floorId) {
+    if (floorId === 'F1North') return northSouthTarget;
+    if (floorId === 'B1North') return northNorthTarget;
     return floorId === 'B1' ? elev3SouthTarget : elev3NorthTarget;
   }
 
   function setCabinTarget(floorId, val) {
-    if (floorId === 'B1') elev3SouthTarget = val;
+    if (floorId === 'F1North') northSouthTarget = val;
+    else if (floorId === 'B1North') northNorthTarget = val;
+    else if (floorId === 'B1') elev3SouthTarget = val;
     else elev3NorthTarget = val;
   }
 
   function getCabinAnim(floorId) {
+    if (floorId === 'F1North') return northSouthAnim;
+    if (floorId === 'B1North') return northNorthAnim;
     return floorId === 'B1' ? elev3SouthAnim : elev3NorthAnim;
   }
 
@@ -2927,7 +3219,8 @@ export function buildDrawbridgePuzzleRoom({
   isFloorAirlockBusy = (floorId) => {
     const al = floorAirlocks[floorId];
     if (!al) return false;
-    if (al.phase !== 'idle' || elev3Phase !== 'idle') return true;
+    const isNorth = floorId === 'F1North' || floorId === 'B1North';
+    if (al.phase !== 'idle' || (isNorth ? northPhase !== 'idle' : elev3Phase !== 'idle')) return true;
     const ca = getCabinAnim(floorId);
     const ct = getCabinTarget(floorId);
     if (Math.abs(ca - ct) > 0.001) return true;
@@ -2964,7 +3257,7 @@ export function buildDrawbridgePuzzleRoom({
     }
   };
 
-  function applyElev3Transforms() {
+  function applyElev3Transforms(immediate = false) {
     elevCarGroup.position.y = elev3Y;
     elevCarSpot.position.set(ELEV3_CX, elev3Y + ELEV3_H - 0.12, ELEV3_CZ);
     elevCarSpot.target.position.set(ELEV3_CX, elev3Y, ELEV3_CZ);
@@ -2974,12 +3267,33 @@ export function buildDrawbridgePuzzleRoom({
     elevNorthDoorR.position.x = 1.02 + elev3NorthOpen * ELEV3_DOOR_OPEN_DIST;
     elevCarGroup.updateMatrixWorld(true);
     for (let i = 0; i < elev3Kinematics.length; i += 1) {
-      elev3Kinematics[i].sync?.();
+      elev3Kinematics[i].sync?.(immediate);
     }
     elevConsoleDoor.paused = elev3Phase !== 'idle';
+    liftA.setDisplay(elev3Phase === 'moving' ? `${elev3Floor} > ${elev3TargetFloor}` : elev3Floor);
+  }
+
+  function requestLiftBFloor(targetFloor) {
+    if (northPhase !== 'idle') return false;
+    if (targetFloor !== 'B1' && targetFloor !== 'F1') return false;
+    if (targetFloor === northFloor) return false;
+    northTargetFloor = targetFloor;
+    northStartY = northY;
+    northTargetY = targetFloor === 'F1' ? ELEV3_F1_Y : ELEV3_B1_Y;
+    northPhase = 'closing';
+    northTime = 0;
+    const curAl = floorAirlocks[northFloor === 'F1' ? 'F1North' : 'B1North'];
+    setCabinTarget(northFloor === 'F1' ? 'F1North' : 'B1North', 0);
+    attachedDoorController?.setDoorTarget(curAl.elevDoor, false);
+    return true;
   }
 
   function requestElevatorFloor(targetFloor) {
+    if (activeLift === 'B') return requestLiftBFloor(targetFloor);
+    return requestLiftAFloor(targetFloor);
+  }
+
+  function requestLiftAFloor(targetFloor) {
     if (elev3Phase !== 'idle') return false;
     if (targetFloor !== 'B1' && targetFloor !== 'F1') return false;
     if (targetFloor === elev3Floor) return false;
@@ -2995,6 +3309,19 @@ export function buildDrawbridgePuzzleRoom({
   }
 
   function openCurrentElevatorDoor() {
+    if (activeLift === 'B') {
+      const floorId = northFloor === 'F1' ? 'F1North' : 'B1North';
+      if (isFloorAirlockBusy(floorId)) return 'busy';
+      const curAl = floorAirlocks[floorId];
+      const inner = attachedDoorController?.getDoorState(curAl.elevDoor);
+      if (inner?.isOpen && getCabinAnim(floorId) >= 0.999) return 'already-open';
+      const outside = attachedDoorController?.getDoorState(curAl.outerDoor);
+      attachedDoorController?.setDoorTarget(curAl.outerDoor, false);
+      curAl.phase = 'idle';
+      northPhase = 'opening';
+      northTime = 0;
+      return outside && !outside.isClosed ? 'closing-outer' : 'opening';
+    }
     if (elev3Phase !== 'idle') return 'busy';
     const curAl = floorAirlocks[elev3Floor];
     if (!curAl) return false;
@@ -3011,7 +3338,7 @@ export function buildDrawbridgePuzzleRoom({
     return outerWasOpen ? 'closing-outer' : 'opening';
   }
 
-  function setElevatorFloorImmediate(floor) {
+  function setElevatorFloorImmediate(floor, { openArrival = true, resetNorth = true } = {}) {
     if (floor !== 'B1' && floor !== 'F1') return false;
     elev3Floor = floor;
     elev3TargetFloor = floor;
@@ -3022,7 +3349,28 @@ export function buildDrawbridgePuzzleRoom({
     elev3TargetY = elev3Y;
     floorAirlocks.B1.phase = 'idle';
     floorAirlocks.F1.phase = 'idle';
-    if (floor === 'B1') {
+    if (resetNorth) {
+      activeLift = 'A';
+      northFloor = 'F1';
+      northTargetFloor = 'F1';
+      northPhase = 'idle';
+      northTime = 0;
+      northSouthAnim = northSouthTarget = 0;
+      northNorthAnim = northNorthTarget = 0;
+      northSouthOpen = easeDoor(northSouthAnim);
+      northNorthOpen = easeDoor(northNorthAnim);
+      northY = F1_Y;
+      northStartY = F1_Y;
+      northTargetY = F1_Y;
+      northAirlock.phase = 'idle';
+      b1NorthAirlock.phase = 'idle';
+      attachedDoorController?.setDoorImmediate(northAirlock.outerDoor, false);
+      attachedDoorController?.setDoorImmediate(northAirlock.elevDoor, false);
+      attachedDoorController?.setDoorImmediate(b1NorthAirlock.outerDoor, false);
+      attachedDoorController?.setDoorImmediate(b1NorthAirlock.elevDoor, false);
+      syncNorthLift(true);
+    }
+    if (floor === 'B1' && openArrival) {
       elev3SouthAnim = elev3SouthTarget = 1;
       elev3NorthAnim = elev3NorthTarget = 0;
       attachedDoorController?.setDoorImmediate(floorAirlocks.B1.outerDoor, false);
@@ -3039,7 +3387,7 @@ export function buildDrawbridgePuzzleRoom({
     }
     elev3SouthOpen = easeDoor(elev3SouthAnim);
     elev3NorthOpen = easeDoor(elev3NorthAnim);
-    applyElev3Transforms();
+    applyElev3Transforms(true);
     elevTileVersion += 1;
     if (elevCarSpot.castShadow) elevCarSpot.shadow.needsUpdate = true;
     return true;
@@ -3047,10 +3395,10 @@ export function buildDrawbridgePuzzleRoom({
 
   function attachDoorController(dc) {
     attachedDoorController = dc;
-    attachedDoorController?.setDoorImmediate(floorAirlocks.B1.outerDoor, false);
-    attachedDoorController?.setDoorImmediate(floorAirlocks.B1.elevDoor, false);
-    attachedDoorController?.setDoorImmediate(floorAirlocks.F1.elevDoor, false);
-    attachedDoorController?.setDoorImmediate(floorAirlocks.F1.outerDoor, false);
+    for (const al of Object.values(floorAirlocks)) {
+      dc.setDoorImmediate(al.outerDoor, false);
+      dc.setDoorImmediate(al.elevDoor, false);
+    }
   }
 
   function stepCabinAnim(dt) {
@@ -3065,12 +3413,14 @@ export function buildDrawbridgePuzzleRoom({
 
   function updateAirlockStatusLights() {
     if (!attachedDoorController) return;
-    for (const floorId of ['B1', 'F1']) {
+    for (const floorId of Object.keys(floorAirlocks)) {
       const al = floorAirlocks[floorId];
       const elevDoorState = attachedDoorController.getDoorState(al.elevDoor);
       const ca = getCabinAnim(floorId);
       const ct = getCabinTarget(floorId);
-      const elevBusyHere = elev3Phase !== 'idle' && (elev3Floor === floorId || elev3TargetFloor === floorId);
+      const elevBusyHere = (floorId === 'F1North' || floorId === 'B1North')
+        ? northPhase !== 'idle' && ((northFloor === 'F1' ? 'F1North' : 'B1North') === floorId || (northTargetFloor === 'F1' ? 'F1North' : 'B1North') === floorId)
+        : elev3Phase !== 'idle' && (elev3Floor === floorId || elev3TargetFloor === floorId);
       if (al.phase !== 'idle' || elevBusyHere || Math.abs(ca - ct) > 0.001 || elevDoorState.isMoving) {
         attachedDoorController.setDoorStatusOverride(al.elevDoor, 'moving');
       } else if (elevDoorState.isOpen && ca >= 0.999) {
@@ -3081,11 +3431,11 @@ export function buildDrawbridgePuzzleRoom({
     }
   }
 
-  function stepPhysics(dt) {
+  function stepPhysics(dt, playerPosition) {
     if (dt <= 0) return;
 
-    // 推进轿厢门平滑动画
     stepCabinAnim(dt);
+    stepNorthLift(dt);
 
     // 推进电梯主状态机
     if (elev3Phase === 'closing') {
@@ -3128,7 +3478,7 @@ export function buildDrawbridgePuzzleRoom({
     }
 
     // 推进 B1 / F1 独立气闸互锁状态机
-    for (const floorId of ['B1', 'F1']) {
+    for (const floorId of Object.keys(floorAirlocks)) {
       const al = floorAirlocks[floorId];
       if (al.phase === 'idle' || !attachedDoorController) continue;
       const outerState = attachedDoorController.getDoorState(al.outerDoor);
@@ -3143,11 +3493,20 @@ export function buildDrawbridgePuzzleRoom({
       } else if (al.phase === 'enter-elevator') {
         attachedDoorController.setDoorTarget(al.outerDoor, false);
         if (!outerState.isClosed) continue;
-        if (elev3Floor !== floorId) {
-          if (elev3Phase === 'idle') requestElevatorFloor(floorId);
-          continue;
+        if (floorId === 'F1North' || floorId === 'B1North') {
+          const wantFloor = floorId === 'F1North' ? 'F1' : 'B1';
+          if (northFloor !== wantFloor) {
+            if (northPhase === 'idle') requestLiftBFloor(wantFloor);
+            continue;
+          }
+          if (northPhase !== 'idle') continue;
+        } else {
+          if (elev3Floor !== floorId) {
+            if (elev3Phase === 'idle') requestLiftAFloor(floorId);
+            continue;
+          }
+          if (elev3Phase !== 'idle') continue;
         }
-        if (elev3Phase !== 'idle') continue;
         setCabinTarget(floorId, 1);
         attachedDoorController.setDoorTarget(al.elevDoor, true);
         if (elevState.isOpen && getCabinAnim(floorId) >= 0.999) {
@@ -3158,9 +3517,11 @@ export function buildDrawbridgePuzzleRoom({
 
     updateAirlockStatusLights();
     applyElev3Transforms();
+    return null;
   }
 
   applyElev3Transforms();
+  syncNorthLift();
 
   // ------------------------------------------------------------
   // 6. 解谜大厅实体工业吊灯阵列（零悬浮点光源，整体亮度充沛）
@@ -3205,7 +3566,7 @@ export function buildDrawbridgePuzzleRoom({
     return Math.max(0, left.baseX - left.mesh.position.x);
   }
 
-  function update(timeSec = 0, deltaTime = 0, playerPosition = null, playerLinvel = null) {
+  function update(timeSec = 0, deltaTime = 0, playerPosition = null, playerLinvel = null, renderer = null) {
     const b1OuterOpen = getLeafOpening(b1OuterDoorDef);
     const b1ElevOpen = getLeafOpening(b1ElevDoorDef);
     const opening = Math.max(b1OuterOpen, b1ElevOpen);
@@ -3227,9 +3588,43 @@ export function buildDrawbridgePuzzleRoom({
     if (exitAirlockLamp.spot.castShadow && (exitDoorMoved || (playerPosition && playerPosition.z >= -39.0 && playerPosition.z <= -32.5))) {
       exitAirlockLamp.spot.shadow.needsUpdate = true;
     }
-    const f1LightFactor = THREE.MathUtils.smoothstep(Math.max(elev3Y, playerPosition?.y ?? 0), 5.5, 13.0);
+
+    const b1NorthOpening = Math.max(getLeafOpening(b1NorthOuterDoorDef), getLeafOpening(b1NorthElevDoorDef));
+    const playerInB1NorthAirlock = Boolean(playerPosition && isInB1NorthAirlock(playerPosition));
+    const b1NorthBright = Math.max(
+      THREE.MathUtils.smoothstep(b1NorthOpening, 0.05, 1.85),
+      playerInB1NorthAirlock ? 1.0 : 0.0,
+    );
+    b1NorthAirlockSpot.intensity = 42 * b1NorthBright;
+    b1NorthAirlockLampMat.emissiveIntensity = 1.8 * b1NorthBright;
+
+    if (machineryHall.hallGroup.visible) {
+      machineryHall.setLightsActive?.(true);
+      machineryHall.update(timeSec, deltaTime, renderer);
+    } else {
+      machineryHall.setLightsActive?.(false);
+    }
+
+    atrium.updateScreens(timeSec);
+    const inNorthCabin = Boolean(playerPosition && isInCabin(playerPosition, NORTH_CABIN_Z, 0.15)
+      && playerPosition.y >= northY - 0.5 && playerPosition.y <= northY + ELEV3_H + 0.5);
+    const inSouthCabin = Boolean(playerPosition && isInCabin(playerPosition, ELEV3_CZ, 0.15)
+      && playerPosition.y >= elev3Y - 0.5 && playerPosition.y <= elev3Y + ELEV3_H + 0.5);
+    liftB.elevCarSpot.intensity = (inNorthCabin || (playerPosition && Math.abs(playerPosition.z - NORTH_CABIN_Z) < 10.5))
+      ? 92 : 0;
+
+    // Gate F1 lights off when the player is inside a closed Lift A or Lift B cabin
+    // so bright unshadowed atrium/airlock spotlights never leak specular reflections through closed doors.
+    let f1LightFactor = THREE.MathUtils.smoothstep(playerPosition?.y ?? F1_Y, 5.5, 13.0);
+    if (inNorthCabin) {
+      const lobbyOpen = Math.min(1, getLeafOpening(northAirlock.elevDoor) / 1.8);
+      f1LightFactor *= Math.min(northSouthOpen, lobbyOpen);
+    } else if (inSouthCabin) {
+      const lobbyOpen = Math.min(1, getLeafOpening(f1ElevDoorDef) / 1.8);
+      f1LightFactor *= Math.min(elev3NorthOpen, lobbyOpen);
+    }
     for (let i = 0; i < f1Spots.length; i += 1) {
-      f1Spots[i].intensity = 95 * f1LightFactor;
+      f1Spots[i].light.intensity = f1Spots[i].intensity * f1LightFactor;
     }
     btnCap.material.emissiveIntensity = 0.85 + 0.35 * Math.sin(timeSec * 3.0);
     if (elevCarSpot.castShadow && (elev3Phase !== 'idle' || (playerPosition && playerPosition.z < -35.0 && playerPosition.z > -48.5))) {
@@ -3366,14 +3761,90 @@ export function buildDrawbridgePuzzleRoom({
     puzzleGroup,
     elevRoomGroup,
     f1AirlockGroup,
+    b1NorthAirlockGroup,
+    northLiftGroup,
+    machineryHallGroup: machineryHall.hallGroup,
     f1Group,
     puzzleLightsGroup,
     hybridLights,
     dynamicHideRoots,
     dynamicObbSources,
     attachDoorController,
+    warmupGpu(renderer) {
+      machineryHall.warmup?.(renderer);
+    },
+    dock: atrium.dock,
+    capturePuzzle() {
+      return {
+        activeLift,
+        liftA: {
+          floor: elev3Floor, targetFloor: elev3TargetFloor, phase: elev3Phase, time: elev3PhaseTime,
+          y: elev3Y, startY: elev3StartY, targetY: elev3TargetY,
+          south: elev3SouthAnim, north: elev3NorthAnim,
+          southTarget: elev3SouthTarget, northTarget: elev3NorthTarget,
+        },
+        liftB: {
+          floor: northFloor, targetFloor: northTargetFloor, phase: northPhase, time: northTime,
+          y: northY, startY: northStartY, targetY: northTargetY,
+          south: northSouthAnim, north: northNorthAnim,
+          southTarget: northSouthTarget, northTarget: northNorthTarget,
+          door: northSouthAnim, target: northSouthTarget,
+        },
+        airlocks: Object.fromEntries(Object.entries(floorAirlocks).map(([id, al]) => [id, al.phase])),
+        fence: { hits: fenceHits, dents: fenceDents.map(d => ({ ...d })) },
+        platform: { progress: elevProgress, hold: elevHoldTimer },
+      };
+    },
+    restorePuzzle({ activeLift: active, liftA: a, liftB: b, airlocks, fence, platform }) {
+      activeLift = active;
+      ({ floor: elev3Floor, targetFloor: elev3TargetFloor, phase: elev3Phase, time: elev3PhaseTime,
+        y: elev3Y, startY: elev3StartY, targetY: elev3TargetY, south: elev3SouthAnim,
+        north: elev3NorthAnim, southTarget: elev3SouthTarget, northTarget: elev3NorthTarget } = a);
+      northFloor = b.floor ?? 'F1';
+      northTargetFloor = b.targetFloor ?? northFloor;
+      northPhase = b.phase === 'returning' ? 'idle' : b.phase;
+      northTime = b.time;
+      northY = b.y;
+      northStartY = b.startY ?? northY;
+      northTargetY = b.targetY ?? northY;
+      northSouthAnim = b.south ?? b.door ?? 0;
+      northSouthTarget = b.southTarget ?? b.target ?? northSouthAnim;
+      northNorthAnim = b.north ?? 0;
+      northNorthTarget = b.northTarget ?? northNorthAnim;
+      northSouthOpen = easeDoor(northSouthAnim);
+      northNorthOpen = easeDoor(northNorthAnim);
+      for (const [id, al] of Object.entries(floorAirlocks)) al.phase = airlocks[id] ?? 'idle';
+      stepCabinAnim(0);
+      applyElev3Transforms(true);
+      syncNorthLift(true);
+      updateAirlockStatusLights();
+      elevTileVersion++;
+      fenceHits = fence.hits;
+      fenceDents.splice(0, fenceDents.length, ...fence.dents.map(d => ({ ...d })));
+      if (fenceHits === 3) {
+        fenceTargetAngle = fenceCurrentAngle = 1.18;
+        fenceTearProgress = 1;
+        fenceHalfN.rotation.y = -fenceCurrentAngle;
+        fenceHalfS.rotation.y = fenceCurrentAngle;
+        for (const { barrier } of fenceColliderSegs) barrier.disable?.();
+      }
+      applyFenceDeformation();
+      elevProgress = platform.progress;
+      elevHoldTimer = platform.hold;
+      elevTopY = THREE.MathUtils.lerp(ELEV_MIN_TOP_Y, ELEV_MAX_TOP_Y, easeDoor(elevProgress));
+      elevGroup.position.y = elevTopY - ELEV_THICK / 2;
+      syncScissorMechanism(elevTopY);
+      elevKinematic.sync?.(true);
+    },
     getPortalState: () => ({
       elevY: elev3Y,
+      northY,
+      northSouthOpen,
+      northNorthOpen,
+      northHallDoorOpen: getLeafOpening(northAirlock.outerDoor),
+      northElevDoorOpen: getLeafOpening(northAirlock.elevDoor),
+      b1NorthElevDoorOpen: getLeafOpening(b1NorthElevDoorDef),
+      b1NorthHallDoorOpen: getLeafOpening(b1NorthOuterDoorDef),
       elevSouthOpen: elev3SouthOpen,
       elevNorthOpen: elev3NorthOpen,
       b1OuterDoorOpen: getLeafOpening(b1OuterDoorDef),
@@ -3383,6 +3854,7 @@ export function buildDrawbridgePuzzleRoom({
       exitAirlockOpening: Math.max(0, prevExitAirlockOpening),
     }),
     getElevatorY: () => elev3Y,
+    getLiftTransferFade: () => 0,
     getElevatorTileVersion: () => elevTileVersion,
     update,
     stepPhysics,
@@ -3390,17 +3862,18 @@ export function buildDrawbridgePuzzleRoom({
     openCurrentElevatorDoor,
     setElevatorFloorImmediate,
     getElevatorState() {
-      return { floor: elev3Floor, busy: elev3Phase !== 'idle' };
+      return activeLift === 'B' ? { lift: 'B', floor: northFloor, busy: northPhase !== 'idle' }
+        : { lift: 'A', floor: elev3Floor, busy: elev3Phase !== 'idle' };
     },
     isOnLanding(x, z) {
       const onStart = Math.abs(x) <= 5.2 && z >= -19.58 && z <= -13.58;
       const onWestExt = x >= -12.5 && x <= -5.2 && z >= -33.58 && z <= -20.3;
       const onExit = Math.abs(x) <= 5.2 && z >= -33.58 && z <= -25.58;
       const onExitAirlock = Math.abs(x) <= 3.0 && z >= -38.16 && z <= -33.58;
-      const onElevator = Math.abs(x) <= 4.3 && z >= -46.16 && z <= -38.16;
-      const onF1Airlock = Math.abs(x) <= 3.0 && z >= -50.82 && z <= -46.16;
-      const onF1 = Math.abs(x) <= 11.0 && z >= -68.82 && z <= -50.82;
-      return onStart || onWestExt || onExit || onExitAirlock || onElevator || onF1Airlock || onF1;
+      const pos = { x, z };
+      return onStart || onWestExt || onExit || onExitAirlock || isInCabin(pos, ELEV3_CZ)
+        || isInF1Airlock(pos) || isInF1Hall(pos) || isInCabin(pos, NORTH_CABIN_Z)
+        || isInB1NorthAirlock(pos) || (isInMachineryHall(pos) && machineryHall.isOnLanding(x, z));
     },
   };
 }

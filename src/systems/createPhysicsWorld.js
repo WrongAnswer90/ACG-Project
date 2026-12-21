@@ -42,7 +42,7 @@ export async function createPhysicsWorld(room, player, onProgress = null) {
     } else {
       const collider = RAPIER.ColliderDesc.convexHull(shape.vertices);
       if (collider) {
-        collider.setFriction(1.2);
+        collider.setFriction(shape.friction ?? 1.2);
         world.createCollider(collider, body);
       }
     }
@@ -70,9 +70,10 @@ export async function createPhysicsWorld(room, player, onProgress = null) {
       body,
     );
     entry.body = body;
-    entry.sync = () => {
+    entry.sync = (immediate = false) => {
       entry.object.updateWorldMatrix(true, false);
       entry.object.getWorldPosition(kinematicTmpPos);
+      if (immediate) body.setTranslation(kinematicTmpPos, true);
       body.setNextKinematicTranslation(kinematicTmpPos);
     };
   }

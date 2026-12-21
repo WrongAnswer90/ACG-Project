@@ -372,14 +372,14 @@ export function createRobotJoints(materials) {
     const shoulderPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.025, 48), materials.dark);
     shoulderPlate.name = `${prefix}-shoulder-plate`;
     shoulderPlate.rotation.z = Math.PI / 2;
-    shoulderPlate.position.set(side * 0.5125, 0.28, 0.08);
+    shoulderPlate.position.set(side * 0.5125, 0.34, 0.08);
     shoulderPlate.castShadow = true;
     shoulderPlate.receiveShadow = true;
     group.add(shoulderPlate);
     const shoulderCenter = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.145, 0.005, 48), materials.trim);
     shoulderCenter.name = `${prefix}-shoulder-center`;
     shoulderCenter.rotation.z = Math.PI / 2;
-    shoulderCenter.position.set(side * 0.5275, 0.28, 0.08);
+    shoulderCenter.position.set(side * 0.5275, 0.34, 0.08);
     shoulderCenter.castShadow = true;
     shoulderCenter.receiveShadow = true;
     group.add(shoulderCenter);
@@ -387,13 +387,13 @@ export function createRobotJoints(materials) {
     for (const [y, z] of [[0.11, 0], [-0.11, 0], [0, 0.11], [0, -0.11]]) {
       const bolt = new THREE.Mesh(shoulderBoltGeometry, materials.rivet ?? materials.dark);
       bolt.rotation.z = side < 0 ? Math.PI / 2 : -Math.PI / 2;
-      bolt.position.set(side * 0.534, 0.28 + y, 0.08 + z);
+      bolt.position.set(side * 0.534, 0.34 + y, 0.08 + z);
       bolt.castShadow = true;
       group.add(bolt);
     }
     const shoulder = addJoint(
       group, `${prefix}-shoulder-pitch`, `${label}肩前后`,
-      [side * 0.62, 0.28, 0.08], 'x', 60, 180, 60,
+      [side * 0.62, 0.34, 0.08], 'x', 60, 180, 60,
     );
     const shoulderAxle = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.115, 32), materials.trim);
     shoulderAxle.name = `${prefix}-shoulder-axle`;
@@ -404,7 +404,7 @@ export function createRobotJoints(materials) {
     shoulder.add(shoulderAxle);
     const shoulderSpread = addJoint(
       shoulder, `${prefix}-shoulder-spread`, `${label}肩侧抬`,
-      [0, 0, 0], 'z', side < 0 ? -90 : -2, side < 0 ? 2 : 90, side * 5,
+      [0, 0, 0], 'z', side < 0 ? -90 : -2, side < 0 ? 2 : 90, 0,
     );
     const armEnd = addTelescopicSegment(
       shoulderSpread, `${prefix}-arm-extension`, `${label}手臂伸缩`, 0.4, 0.16, 0.055, side,
@@ -546,7 +546,7 @@ export function createRobotJoints(materials) {
       const next = THREE.MathUtils.damp(joint.getValue(), targetValue, 12, deltaTime);
       joint.setValue(Math.abs(next - targetValue) < 0.2 ? targetValue : next);
     },
-    updateMotion(time, strength, driveHeadYaw = 0, wakePose = null) {
+    updateMotion(time, strength, driveHeadYaw = 0, wakePose = null, bodyLowerFactor = 0) {
       const dt = lastMotionTime === null ? 0 : THREE.MathUtils.clamp(time - lastMotionTime, 0, 0.1);
       lastMotionTime = time;
 
@@ -609,6 +609,9 @@ export function createRobotJoints(materials) {
           else if (name === 'head-roll') angle += (wakePose.headRoll ?? 0) + shiver * 0.8;
           else if (name === 'left-shoulder-pitch') angle += (wakePose.armPitch ?? 0) + shiver * 0.4;
           else if (name === 'right-shoulder-pitch') angle += (wakePose.armPitch ?? 0) - shiver * 0.4;
+        }
+        if (bodyLowerFactor > 0.001 && !pressingArm && pressAmount < 0.01) {
+          if (name === 'left-shoulder-pitch' || name === 'right-shoulder-pitch') angle += bodyLowerFactor * 0.32;
         }
         if (idleStrength > 0.001) {
           if (name === 'neck-yaw') angle += idleStrength * headYaw;

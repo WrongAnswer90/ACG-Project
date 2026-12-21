@@ -245,6 +245,25 @@ export function createDoorController(room, physics) {
 
   const api = {
     doors,
+    captureDoors() {
+      return Object.fromEntries(doors.filter(d => !d.isKeypad).map(d => [d.pivot.name, {
+        slide: d.slide, targetSlide: d.targetSlide, motionStart: d.motionStart,
+        motionTime: d.motionTime, paused: d.paused,
+      }]));
+    },
+    restoreDoors(states) {
+      for (const door of doors) {
+        if (door.isKeypad) continue;
+        const { slide, targetSlide, motionStart, motionTime, paused } = states[door.pivot.name];
+        Object.assign(door, { slide, targetSlide, motionStart, motionTime, paused });
+        syncDoorBody(door);
+        // Teleport colliders too, avoiding a swept motion through the restored level.
+        for (const { body } of door.leafEntries ?? [door]) {
+          body.setTranslation(body.nextTranslation(), true);
+          body.setRotation(body.nextRotation(), true);
+        }
+      }
+    },
     getAvailableDoor: findAvailableDoor,
     getNearbyDoor: () => findAvailableDoor(false),
     setDoorTarget(doorDef, shouldOpen) {

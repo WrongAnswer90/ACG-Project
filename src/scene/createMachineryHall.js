@@ -5,6 +5,29 @@ import {
 } from '../models/createPbrMaterial.js';
 
 /**
+ * 机械深渊大厅与铁水视觉效果可调参数（直接修改数值即可生效，非 F1 面板参数）
+ */
+export const MACHINERY_TUNING = {
+  // —— 铁水液面浮沉 ——
+  poolWaveAmp: 0.14,          // 高度场波浪顶点起伏振幅（原 0.055）
+  poolHeaveAmp: 0.11,         // 低频整体翻涌浮沉振幅（原 0）
+  poolHeaveSpeed: 1.35,       // 低频浮沉速度倍率
+  // —— 铁水浮渣 ——
+  slagAmount: 0.16,           // 浮渣占比，0=无浮渣，建议 0.08~0.35
+  slagScale: 5.5,             // 浮渣纹理密度（越大渣块越细碎）
+  slagDarkness: 0.82,         // 浮渣遮蔽压暗程度（0~1）
+  // —— 铁水炽亮度与照明 ——
+  moltenBrightness: 1.08,     // 液面/溜槽/瀑布统一亮度倍率（原 0.82，前回 1.55 过曝）
+  moltenTempBoost: 0.04,      // 黑体色温偏移，越大越偏白黄炽亮（原 0，前回 0.14）
+  moltenLightScale: 1.85,     // 铁水大锅点光源强度倍率（原 1.0，加强以把桥底照红）
+  furnaceStripEmissive: 1.8,  // 底部炉排暖光条带自发光强度（原 1.5）
+  // —— 大厅环境光 ——
+  hallAmbientIntensity: 0.03, // 大厅全局环境光 AmbientLight（进入大厅后生效）
+  hallHemiIntensity: 0.03,    // 大厅半球光 HemisphereLight（进入大厅后生效）
+  bridgeLightIntensity: 24,   // 吊桥上方冷白照明点光源强度（原 58）
+};
+
+/**
  * 构建单个竖直旋转齿轮（2D 齿廓，默认法线沿 +Z，齿中心位于 i*step + 0.5*step，齿谷中心位于 i*step）。
  */
 function createVerticalGearGeometry(teeth, moduleSize, thickness) {
@@ -79,6 +102,9 @@ export function buildMachineryHall({
   roomId,
   materials,
   helpers,
+  zOffset = 0,
+  connectAirlock = false,
+  lightsParent = hallGroup,
 }) {
   const {
     wallMat,
@@ -102,13 +128,14 @@ export function buildMachineryHall({
   group.add(hallGroup);
   roomObjects.push({ object: hallGroup, roomId });
 
+  const Z = (v) => v + zOffset;
   const MIN_X = -17.0;
   const MAX_X = 17.0;
   const HALL_W = MAX_X - MIN_X; // 34m
-  const SOUTH_Z = -13.58;
-  const NORTH_Z = -44.58;
+  const SOUTH_Z = Z(-13.58);
+  const NORTH_Z = Z(-44.58);
   const HALL_D = SOUTH_Z - NORTH_Z; // 31m
-  const CENTER_Z = (SOUTH_Z + NORTH_Z) / 2; // -29.08
+  const CENTER_Z = (SOUTH_Z + NORTH_Z) / 2;
   const PIT_Y = -18.0;
   const CEIL_Y = 14.0;
   const HALL_H = CEIL_Y - PIT_Y; // 32m
@@ -182,7 +209,7 @@ export function buildMachineryHall({
   const furnaceGlowMat = new THREE.MeshStandardMaterial({
     color: 0x3b1f0e,
     emissive: 0xff6a1a,
-    emissiveIntensity: 1.5,
+    emissiveIntensity: MACHINERY_TUNING.furnaceStripEmissive,
     roughness: 0.4,
   });
   for (const fx of [-8.8, 0, 8.8]) {
@@ -194,15 +221,23 @@ export function buildMachineryHall({
   addBox('hall-wall-west', [WALL_T, HALL_H, HALL_D], [MIN_X - WALL_T / 2, CENTER_Y, CENTER_Z], wallMat, 4.2, { occlude: true, collide: true, isWall: true });
   addBox('hall-wall-east', [WALL_T, HALL_H, HALL_D], [MAX_X + WALL_T / 2, CENTER_Y, CENTER_Z], wallMat, 4.2, { occlude: true, collide: true, isWall: true });
 
-  // 南墙精确绕开 Door 2 门槽墙 (x ∈ [-9.4, 9.4], y ∈ [0, 7.4])，避免重叠闪面
-  const SOUTH_WALL_Z = SOUTH_Z + WALL_T / 2; // -13.38 (前缘精确贴齐 -13.58)
-  addBox('hall-south-lower', [HALL_W + WALL_T * 2, 18.0, WALL_T], [0, -9.0, SOUTH_WALL_Z], wallMat, 4.2, { isWall: true });
-  addBox('hall-south-upper', [HALL_W + WALL_T * 2, 6.6, WALL_T], [0, 10.7, SOUTH_WALL_Z], wallMat, 4.2, { isWall: true });
-  addBox('hall-south-west-wing', [7.6, 7.4, WALL_T], [-13.2, 3.7, SOUTH_WALL_Z], wallMat, 4.2, { isWall: true });
-  addBox('hall-south-east-wing', [7.6, 7.4, WALL_T], [13.2, 3.7, SOUTH_WALL_Z], wallMat, 4.2, { isWall: true });
+  // 南墙精确绕开门洞/气闸口袋，下沿压低 2cm 至 y = -0.02 避免与北气闸地板共面 Z-fighting
+  const SOUTH_WALL_Z = SOUTH_Z + WALL_T / 2;
+  addBox('hall-south-lower', [HALL_W + WALL_T * 2, 17.98, WALL_T], [0, -9.01, SOUTH_WALL_Z], wallMat, 4.2, { occlude: true, collide: connectAirlock, isWall: true });
+  if (connectAirlock) {
+    // B1 North Airlock outer pocket spans x ∈ [-4.4, 4.4], y ∈ [0, 4.4].
+    addBox('hall-south-upper', [HALL_W + WALL_T * 2, CEIL_Y - 4.4, WALL_T], [0, 4.4 + (CEIL_Y - 4.4) / 2, SOUTH_WALL_Z], wallMat, 4.2, { occlude: true, collide: true, isWall: true });
+    addBox('hall-south-west-wing', [12.8, 4.42, WALL_T], [-10.8, 2.19, SOUTH_WALL_Z], wallMat, 4.2, { occlude: true, collide: true, isWall: true });
+    addBox('hall-south-east-wing', [12.8, 4.42, WALL_T], [10.8, 2.19, SOUTH_WALL_Z], wallMat, 4.2, { occlude: true, collide: true, isWall: true });
+  } else {
+    addBox('hall-south-upper', [HALL_W + WALL_T * 2, 6.6, WALL_T], [0, 10.7, SOUTH_WALL_Z], wallMat, 4.2, { occlude: true, isWall: true });
+    addBox('hall-south-west-wing', [7.6, 7.4, WALL_T], [-13.2, 3.7, SOUTH_WALL_Z], wallMat, 4.2, { occlude: true, isWall: true });
+    addBox('hall-south-east-wing', [7.6, 7.4, WALL_T], [13.2, 3.7, SOUTH_WALL_Z], wallMat, 4.2, { occlude: true, isWall: true });
+  }
 
   // 四周巨型垂直 H 型钢壁柱（强化空间尺度感）
-  for (const pz of [-17.5, -23.5, -29.5, -35.5, -41.5]) {
+  for (const basePz of [-17.5, -23.5, -29.5, -35.5, -41.5]) {
+    const pz = Z(basePz);
     for (const side of [-1, 1]) {
       addBox(`hall-pilaster-${side}-${pz}`, [0.85, HALL_H, 0.9], [side * 16.55, CENTER_Y, pz], rustDarkMat, 2.2);
       addBox(`hall-pilaster-cap-${side}-${pz}`, [0.22, HALL_H, 1.1], [side * 16.1, CENTER_Y, pz], darkSteelMat, 1.8);
@@ -247,7 +282,7 @@ export function buildMachineryHall({
       const px = pxBase - side * (pr + 0.08);
       addTubePipe(
         `hall-wall-hpipe-${side}-${py}`,
-        [new THREE.Vector3(px, py, -14.2), new THREE.Vector3(px, py, -29.0), new THREE.Vector3(px, py, -43.8)],
+        [new THREE.Vector3(px, py, Z(-14.2)), new THREE.Vector3(px, py, Z(-29.0)), new THREE.Vector3(px, py, Z(-43.8))],
         pr,
         pMat,
         { flangeSpacing: 4.2 },
@@ -258,7 +293,7 @@ export function buildMachineryHall({
       addBox(`hall-wall-stringer-${side}-${by}`, [0.34, 0.42, HALL_D - 0.8], [side * 16.62, by, CENTER_Z], darkSteelMat, 2.6);
     }
     // 垂直立管排架（覆盖每一跨墙面）
-    const riserZs = [-15.5, -20.5, -26.5, -32.5, -38.5, -43.0];
+    const riserZs = [-15.5, -20.5, -26.5, -32.5, -38.5, -43.0].map(Z);
     riserZs.forEach((rz, idx) => {
       for (const [dz, rRad, rMat] of [[-0.45, 0.16, pipeMat], [0.0, 0.22, pipeRustMat], [0.48, 0.13, pipeMat]]) {
         const rx = pxBase - side * 0.42;
@@ -304,11 +339,11 @@ export function buildMachineryHall({
   // ------------------------------------------------------------
   // 2. 梯形收窄入口平台 + 高空悬挂镂空铁板吊桥 + 护栏 + 悬索与支撑墩
   // ------------------------------------------------------------
-  const LANDING_END_Z = -18.58; // 入口过渡区长度 5.0m ([-18.58, -13.58])
+  const LANDING_END_Z = Z(-18.58); // 入口过渡区长度 5.0m
   const LANDING_HALF_START = 4.5; // 覆盖门 2 与右侧按钮控制台 (x = +3.15)
   const BRIDGE_HALF_W = 1.05; // 吊桥净宽 2.1m（原 4.2m 窄一半）
   const BRIDGE_LEN = LANDING_END_Z - NORTH_Z; // 26.0m
-  const BRIDGE_CENTER_Z = (LANDING_END_Z + NORTH_Z) / 2; // -31.58
+  const BRIDGE_CENTER_Z = (LANDING_END_Z + NORTH_Z) / 2;
 
   // 梯形入口平台（实体花纹钢板，顶面 y = 0）
   // Shape 在 XY 平面，绕 X 转 -PI/2 后 (x, y, z) → (x, z, -y)
@@ -351,28 +386,35 @@ export function buildMachineryHall({
   bridgeGrate.receiveShadow = true;
   hallGroup.add(bridgeGrate);
 
-  // 吊桥两侧工字主纵梁、安全踢脚挡边与横撑肋
+  // 吊桥两侧工字主纵梁、安全踢脚挡边与横撑肋（全套重锈/深钢 PBR 贴图 + 错开尺寸消除 Z-fighting）
+  const STRAIGHT_RAIL_LEN = BRIDGE_LEN - 0.08;
+  const STRAIGHT_RAIL_CZ = BRIDGE_CENTER_Z - 0.04;
   for (const side of [-1, 1]) {
     addBox(`bridge-stringer-${side}`, [0.22, 0.44, BRIDGE_LEN], [side * (BRIDGE_HALF_W - 0.02), -0.22, BRIDGE_CENTER_Z], darkSteelMat, 2.0, { occlude: true });
-    addBox(`bridge-curb-${side}`, [0.14, 0.18, BRIDGE_LEN], [side * (BRIDGE_HALF_W - 0.02), 0.09, BRIDGE_CENTER_Z], ochreMat, 1.4, { occlude: true });
-    // 顶部扶手与中横杆（高 1.08m）
-    addBox(`bridge-rail-top-${side}`, [0.09, 0.09, BRIDGE_LEN], [side * (BRIDGE_HALF_W + 0.02), 1.08, BRIDGE_CENTER_Z], trimSteelMat, 1.6);
-    addBox(`bridge-rail-mid-${side}`, [0.06, 0.06, BRIDGE_LEN], [side * (BRIDGE_HALF_W + 0.02), 0.58, BRIDGE_CENTER_Z], rustHeavyMat, 1.6);
+    addBox(`bridge-curb-${side}`, [0.14, 0.18, STRAIGHT_RAIL_LEN], [side * (BRIDGE_HALF_W - 0.02), 0.09, STRAIGHT_RAIL_CZ], pipeRustMat, 0.9, { occlude: true });
+    // 顶部扶手（宽 0.094，底部 y=1.038）与中横杆（宽 0.050，窄于立柱 0.072 杜绝共面闪面）
+    addBox(`bridge-rail-top-${side}`, [0.094, 0.084, STRAIGHT_RAIL_LEN], [side * (BRIDGE_HALF_W + 0.02), 1.08, STRAIGHT_RAIL_CZ], rustDarkMat, 1.0);
+    addBox(`bridge-rail-mid-${side}`, [0.050, 0.050, STRAIGHT_RAIL_LEN], [side * (BRIDGE_HALF_W + 0.02), 0.58, STRAIGHT_RAIL_CZ], rustHeavyMat, 0.9);
+    // 梯形平台与直桥转角实心护套帽（无缝包住拐角接口）
+    addBox(`bridge-corner-top-cap-${side}`, [0.106, 0.094, 0.106], [side * (BRIDGE_HALF_W + 0.02), 1.08, LANDING_END_Z], darkSteelMat, 0.8);
+    addBox(`bridge-corner-curb-cap-${side}`, [0.156, 0.186, 0.156], [side * (BRIDGE_HALF_W + 0.02), 0.093, LANDING_END_Z], darkSteelMat, 0.8);
   }
   for (let rz = LANDING_END_Z; rz >= NORTH_Z + 0.1; rz -= 2.0) {
     for (const side of [-1, 1]) {
-      addBox(`bridge-post-${side}-${rz}`, [0.09, 1.12, 0.09], [side * (BRIDGE_HALF_W + 0.02), 0.54, rz], darkSteelMat, 0.8);
+      // 立柱 y ∈ [0.180, 1.036]，严格坐落于踢脚挡边顶面且位于扶手底面下方 2mm
+      addBox(`bridge-post-${side}-${rz}`, [0.072, 0.856, 0.072], [side * (BRIDGE_HALF_W + 0.02), 0.608, rz], darkSteelMat, 0.8);
     }
     if (rz < LANDING_END_Z - 0.2 && rz > NORTH_Z + 0.5) {
       addBox(`bridge-cross-beam-${rz}`, [BRIDGE_HALF_W * 2, 0.28, 0.22], [0, -0.24, rz], rustDarkMat, 1.6);
     }
   }
 
-  // 梯形平台斜边护栏与踢脚挡板（严格贴合梯形斜边）
+  // 梯形平台斜边护栏与踢脚挡板（严格贴合梯形斜边，两端收进 5cm 避开拐角立柱防止 Z-fighting）
   function addDiagonalRailSegment(name, x0, z0, x1, z1) {
     const dx = x1 - x0;
     const dz = z1 - z0;
     const len = Math.hypot(dx, dz);
+    const railLen = Math.max(0.2, len - 0.10);
     const midX = (x0 + x1) / 2;
     const midZ = (z0 + z1) / 2;
     const yaw = Math.atan2(dx, dz);
@@ -381,16 +423,16 @@ export function buildMachineryHall({
     segGroup.position.set(midX, 0, midZ);
     segGroup.rotation.y = yaw;
 
-    const curb = new THREE.Mesh(createBoxGeometryWithWorldUV(0.14, 0.18, len, 1.4), ochreMat);
+    const curb = new THREE.Mesh(createBoxGeometryWithWorldUV(0.14, 0.18, railLen, 0.9), pipeRustMat);
     curb.position.y = 0.09;
-    const midRail = new THREE.Mesh(createBoxGeometryWithWorldUV(0.06, 0.06, len, 1.4), rustHeavyMat);
+    const midRail = new THREE.Mesh(createBoxGeometryWithWorldUV(0.050, 0.050, railLen, 0.9), rustHeavyMat);
     midRail.position.y = 0.58;
-    const topRail = new THREE.Mesh(createBoxGeometryWithWorldUV(0.09, 0.09, len, 1.4), trimSteelMat);
+    const topRail = new THREE.Mesh(createBoxGeometryWithWorldUV(0.094, 0.084, railLen, 1.0), rustDarkMat);
     topRail.position.y = 1.08;
     segGroup.add(curb, midRail, topRail);
-    for (const frac of [0, 0.33, 0.66, 1.0]) {
-      const post = new THREE.Mesh(createBoxGeometryWithWorldUV(0.09, 1.12, 0.09, 0.8), darkSteelMat);
-      post.position.set(0, 0.54, (frac - 0.5) * len);
+    for (const frac of [0.04, 0.36, 0.68]) {
+      const post = new THREE.Mesh(createBoxGeometryWithWorldUV(0.072, 0.856, 0.072, 0.8), darkSteelMat);
+      post.position.set(0, 0.608, (frac - 0.5) * len);
       segGroup.add(post);
     }
     hallGroup.add(segGroup);
@@ -416,8 +458,8 @@ export function buildMachineryHall({
       vertices: verts,
     });
   }
-  addDiagonalRailSegment('landing-rail-west', -LANDING_HALF_START, SOUTH_Z, -BRIDGE_HALF_W, LANDING_END_Z);
-  addDiagonalRailSegment('landing-rail-east', LANDING_HALF_START, SOUTH_Z, BRIDGE_HALF_W, LANDING_END_Z);
+  addDiagonalRailSegment('landing-rail-west', -LANDING_HALF_START, SOUTH_Z, -(BRIDGE_HALF_W + 0.02), LANDING_END_Z);
+  addDiagonalRailSegment('landing-rail-east', LANDING_HALF_START, SOUTH_Z, BRIDGE_HALF_W + 0.02, LANDING_END_Z);
 
   // 吊桥与梯形平台的物理承重面（top = y = 0.0）与直边护栏碰撞盒
   addColliderBox([0, -0.15, (SOUTH_Z + LANDING_END_Z) / 2], [LANDING_HALF_START * 2, 0.3, 5.0], 'platform');
@@ -429,7 +471,8 @@ export function buildMachineryHall({
 
   // 高空悬索拉杆 + 下方 18m 巨型支撑钢墩（强烈凸显吊桥高度）
   const cableMat = new THREE.MeshStandardMaterial({ color: 0x26292d, roughness: 0.55, metalness: 0.72 });
-  for (const sz of [-21.0, -26.2, -31.4, -36.6, -41.8]) {
+  for (const baseSz of [-21.0, -26.2, -31.4, -36.6, -41.8]) {
+    const sz = Z(baseSz);
     for (const side of [-1, 1]) {
       // 悬挑牛腿
       addBox(`bridge-outrigger-${side}-${sz}`, [0.46, 0.28, 0.38], [side * (BRIDGE_HALF_W + 0.22), -0.16, sz], darkSteelMat, 1.0);
@@ -449,7 +492,8 @@ export function buildMachineryHall({
     }
   }
 
-  for (const pz of [-21.2, -31.6, -42.0]) {
+  for (const basePz of [-21.2, -31.6, -42.0]) {
+    const pz = Z(basePz);
     for (const side of [-1, 1]) {
       const px = side * (BRIDGE_HALF_W + 0.05);
       addBox(`pier-col-${side}-${pz}`, [0.68, 17.8, 0.68], [px, -9.1, pz], rustDarkMat, 2.4);
@@ -480,7 +524,8 @@ export function buildMachineryHall({
   addBox('subdeck-west', [12.0, 0.45, HALL_D - 1.0], [-10.6, -16.8, CENTER_Z], darkSteelMat, 3.0);
   addBox('subdeck-east', [12.0, 0.45, HALL_D - 1.0], [10.6, -16.8, CENTER_Z], darkSteelMat, 3.0);
   addBox('subdeck-center-lower', [14.0, 0.5, HALL_D - 1.0], [0, -17.35, CENTER_Z], rustDarkMat, 3.2);
-  for (let gz = -16.5; gz >= -42.5; gz -= 3.25) {
+  for (let baseGz = -16.5; baseGz >= -42.5; baseGz -= 3.25) {
+    const gz = Z(baseGz);
     addBox(`sub-beam-${gz}`, [HALL_W - 1.2, 0.55, 0.5], [0, -16.4, gz], darkSteelMat, 2.2);
   }
   // 下层纵贯承重钢梁，承接所有齿轮组的双侧轴承座
@@ -581,8 +626,9 @@ export function buildMachineryHall({
 
       const spanStart = minLocalOff + layerShift - 0.52;
       const spanEnd = maxLocalOff + layerShift + 0.52;
-      const axleLen = spanEnd - spanStart;
-      const axleCenter = (spanStart + spanEnd) / 2;
+      const axleEnd = spec.withCrank ? spanEnd + 0.30 : spanEnd;
+      const axleLen = axleEnd - spanStart;
+      const axleCenter = (spanStart + axleEnd) / 2;
       const axleR = Math.max(0.16, Math.min(0.34, rPitch * 0.11));
 
       const axle = new THREE.Mesh(
@@ -628,24 +674,31 @@ export function buildMachineryHall({
       trainGroup.add(mountNode);
       animatedGears.push({ mesh: gearAssembly, axis: 'z', omega, phase });
 
-      // 可选：附着于大齿轮端面的动画曲柄连杆滑块机构
+      // 可选：外伸至前轴承枕座前方的曲柄连杆滑块机构（杜绝与轴承座/齿轮穿模）
       if (spec.withCrank) {
-        const crankFaceZ = layerShift + thickness / 2 + 0.16;
+        const crankFaceZ = spanEnd + 0.32;
         const crankR = Math.max(0.65, rPitch * 0.52);
         const rodLen = crankR * 2.45;
         const sliderDir = spec.crankDir ?? 1; // +1 向 +X 延伸，-1 向 -X 延伸
         const guideCenterX = sliderDir * rodLen;
 
-        const guideRail = new THREE.Mesh(
-          createBoxGeometryWithWorldUV(crankR * 2.0 + 1.2, 0.58, 0.46, 1.2),
+        const crankArmMesh = new THREE.Mesh(
+          createBoxGeometryWithWorldUV(crankR, 0.24, 0.16, 1.0),
           darkSteelMat,
         );
-        guideRail.position.set(guideCenterX, 0, crankFaceZ);
+        crankArmMesh.position.z = crankFaceZ - 0.02;
+        mountNode.add(crankArmMesh);
+
+        const guideRail = new THREE.Mesh(
+          createBoxGeometryWithWorldUV(crankR * 2.0 + 1.2, 0.58, 0.36, 1.2),
+          darkSteelMat,
+        );
+        guideRail.position.set(guideCenterX, 0, crankFaceZ + 0.02);
         const guidePost = new THREE.Mesh(
           createBoxGeometryWithWorldUV(0.34, legH, 0.34, 1.8),
           rustDarkMat,
         );
-        guidePost.position.set(guideCenterX, -legH / 2 - 0.29, crankFaceZ);
+        guidePost.position.set(guideCenterX, -legH / 2 - 0.29, crankFaceZ + 0.02);
         mountNode.add(guideRail, guidePost);
 
         const pin = new THREE.Mesh(
@@ -667,10 +720,11 @@ export function buildMachineryHall({
           createBoxGeometryWithWorldUV(rodLen, 0.22, 0.18, 1.2),
           rustHeavyMat,
         );
-        rodMesh.position.z = crankFaceZ + 0.12;
+        rodMesh.position.z = crankFaceZ + 0.16;
         mountNode.add(rodMesh);
 
         animatedLinkages.push({
+          crankArmMesh,
           pin,
           slider,
           rodMesh,
@@ -679,7 +733,7 @@ export function buildMachineryHall({
           sliderDir,
           omega,
           phase,
-          z: crankFaceZ + 0.1,
+          z: crankFaceZ + 0.10,
         });
       }
     }
@@ -690,7 +744,7 @@ export function buildMachineryHall({
   createGearTrain({
     name: 'deep-mill-1',
     plane: 'XY',
-    fixedCoord: -23.6,
+    fixedCoord: Z(-23.6),
     moduleSize: 0.20,
     defaultThickness: 2.3,
     baseSpeed: 0.34,
@@ -704,7 +758,7 @@ export function buildMachineryHall({
   createGearTrain({
     name: 'deep-compound-mid',
     plane: 'XY',
-    fixedCoord: -28.8,
+    fixedCoord: Z(-28.8),
     moduleSize: 0.22,
     defaultThickness: 2.1,
     compoundShift: 1.45,
@@ -720,7 +774,7 @@ export function buildMachineryHall({
   createGearTrain({
     name: 'deep-mill-2',
     plane: 'XY',
-    fixedCoord: -34.8,
+    fixedCoord: Z(-34.8),
     moduleSize: 0.20,
     defaultThickness: 2.3,
     baseSpeed: -0.30,
@@ -742,7 +796,7 @@ export function buildMachineryHall({
     compoundShift: -1.15,
     baseSpeed: 0.28,
     nodes: [
-      { u: 29.2, v: -12.2, teeth: 22, compoundTeeth: 11, compoundThickness: 0.62, mat: rustHeavyMat, withCrank: true, crankDir: 1 },
+      { u: 29.2 - zOffset, v: -12.2, teeth: 22, compoundTeeth: 11, compoundThickness: 0.62, mat: rustHeavyMat, withCrank: true, crankDir: 1 },
       { parent: 0, fromCompound: true, layerShift: -1.15, angleDeg: -24, teeth: 16, thickness: 0.62, mat: pipeRustMat },
       { parent: 1, layerShift: -1.15, angleDeg: 26, teeth: 14, thickness: 0.56, mat: darkSteelMat },
       { parent: 0, fromCompound: true, layerShift: -1.15, angleDeg: -156, teeth: 16, thickness: 0.62, mat: rustDarkMat },
@@ -758,7 +812,7 @@ export function buildMachineryHall({
     compoundShift: 1.15,
     baseSpeed: -0.28,
     nodes: [
-      { u: 29.2, v: -12.2, teeth: 22, compoundTeeth: 11, compoundThickness: 0.62, mat: rustHeavyMat, withCrank: true, crankDir: -1 },
+      { u: 29.2 - zOffset, v: -12.2, teeth: 22, compoundTeeth: 11, compoundThickness: 0.62, mat: rustHeavyMat, withCrank: true, crankDir: -1 },
       { parent: 0, fromCompound: true, layerShift: 1.15, angleDeg: -24, teeth: 16, thickness: 0.62, mat: pipeRustMat },
       { parent: 1, layerShift: 1.15, angleDeg: 26, teeth: 14, thickness: 0.56, mat: darkSteelMat },
       { parent: 0, fromCompound: true, layerShift: 1.15, angleDeg: -156, teeth: 16, thickness: 0.62, mat: rustDarkMat },
@@ -772,10 +826,10 @@ export function buildMachineryHall({
 
   // 横跨深渊的底层工业管网（压低至 y = -16.1 ~ -16.5，留出桥下 10m+ 开阔高差）
   for (const [idx, py, pz, r, mat] of [
-    [0, -16.1, -21.8, 0.38, pipeMat],
-    [1, -16.4, -26.5, 0.44, pipeRustMat],
-    [2, -16.1, -31.8, 0.38, pipeMat],
-    [3, -16.3, -36.8, 0.44, pipeRustMat],
+    [0, -16.1, Z(-21.8), 0.38, pipeMat],
+    [1, -16.4, Z(-26.5), 0.44, pipeRustMat],
+    [2, -16.1, Z(-31.8), 0.38, pipeMat],
+    [3, -16.3, Z(-36.8), 0.44, pipeRustMat],
   ]) {
     addTubePipe(
       `chasm-cross-pipe-${idx}`,
@@ -799,7 +853,7 @@ export function buildMachineryHall({
   }
 
   // 红色手动闸阀装饰点缀
-  for (const [vx, vy, vz] of [[-4.8, 0.5, -14.1], [4.8, 0.5, -14.1], [-15.3, 2.2, -24.0], [15.3, 2.2, -32.0]]) {
+  for (const [vx, vy, vz] of [[-4.8, 0.5, Z(-14.1)], [4.8, 0.5, Z(-14.1)], [-15.3, 2.2, Z(-24.0)], [15.3, 2.2, Z(-32.0)]]) {
     const vWheel = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.04, 8, 18), redValveMat);
     vWheel.rotation.y = Math.PI / 2;
     vWheel.position.set(vx, vy, vz);
@@ -1082,17 +1136,29 @@ export function buildMachineryHall({
     return geo;
   }
 
-  // 锅内沸腾铁水池材质：采样 2D 高度场做 3D 顶点位移 + 法线扰动 + 双相位径向漂移浮渣裂纹（零塑料高光）
+  // 锅内沸腾铁水池材质：采样 2D 高度场做 3D 顶点位移 + 低频浮沉 + 法线扰动 + 双相位径向漂移浮渣（零塑料高光）
   const moltenPoolMat = new THREE.ShaderMaterial({
     uniforms: {
       uHeightMap: moltenHeightTexUniform,
       uTime: moltenTimeUniform,
       uTexel: { value: new THREE.Vector2(1 / SIM_RES, 1 / SIM_RES) },
       uImpactUv: { value: CAULDRON_IMPACT_UV.clone() },
+      uWaveAmp: { value: MACHINERY_TUNING.poolWaveAmp },
+      uHeaveAmp: { value: MACHINERY_TUNING.poolHeaveAmp },
+      uHeaveSpeed: { value: MACHINERY_TUNING.poolHeaveSpeed },
+      uSlagAmount: { value: MACHINERY_TUNING.slagAmount },
+      uSlagScale: { value: MACHINERY_TUNING.slagScale },
+      uSlagDarkness: { value: MACHINERY_TUNING.slagDarkness },
+      uBrightness: { value: MACHINERY_TUNING.moltenBrightness },
+      uTempBoost: { value: MACHINERY_TUNING.moltenTempBoost },
     },
     vertexShader: /* glsl */ `
       uniform sampler2D uHeightMap;
+      uniform float uTime;
       uniform vec2 uImpactUv;
+      uniform float uWaveAmp;
+      uniform float uHeaveAmp;
+      uniform float uHeaveSpeed;
       varying vec2 vUv;
       varying vec3 vLocalPos;
       varying vec3 vWorldPos;
@@ -1103,8 +1169,15 @@ export function buildMachineryHall({
         float dImp = length(uv - uImpactUv);
         // 瀑布落点轻柔凹坑与周围微隆波嵴
         float crater = -0.025 * exp(-dImp * dImp / 0.0032) + 0.022 * exp(-pow(dImp - 0.085, 2.0) / 0.0028);
+        // 低频滚动浮沉波，叠合高度场波浪（边缘由 edgeMask 收敛至 0 防穿模）
+        float tH = uTime * uHeaveSpeed;
+        float heave = (
+          sin(uv.x * 10.5 + tH * 1.1) * cos(uv.y * 9.0 - tH * 0.85) * 0.55 +
+          sin((uv.x + uv.y) * 14.0 - tH * 1.45) * 0.30 +
+          sin(dImp * 22.0 - tH * 2.15) * exp(-dImp * 2.2) * 0.45
+        ) * uHeaveAmp;
         vec3 displaced = position;
-        displaced.y += (h * 0.055 + crater) * edgeMask;
+        displaced.y += (h * uWaveAmp + heave + crater) * edgeMask;
         vLocalPos = displaced;
         vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
         vWorldPos = worldPos.xyz;
@@ -1117,6 +1190,11 @@ export function buildMachineryHall({
       uniform float uTime;
       uniform vec2 uTexel;
       uniform vec2 uImpactUv;
+      uniform float uSlagAmount;
+      uniform float uSlagScale;
+      uniform float uSlagDarkness;
+      uniform float uBrightness;
+      uniform float uTempBoost;
       varying vec2 vUv;
       varying vec3 vLocalPos;
       varying vec3 vWorldPos;
@@ -1132,7 +1210,7 @@ export function buildMachineryHall({
         float hR = texture2D(uHeightMap, vUv + vec2(uTexel.x, 0.0)).r;
         float hD = texture2D(uHeightMap, vUv - vec2(0.0, uTexel.y)).r;
         float hU = texture2D(uHeightMap, vUv + vec2(0.0, uTexel.y)).r;
-        vec3 nWave = normalize(vec3((hL - hR) * 1.4, 1.0, (hD - hU) * 1.4));
+        vec3 nWave = normalize(vec3((hL - hR) * 2.2, 1.0, (hD - hU) * 2.2));
 
         // 以瀑布落点为中心的双相位径向向外漂移（纯液态丝缕漩涡，无缝循环）
         vec2 rel = vUv - uImpactUv;
@@ -1152,12 +1230,27 @@ export function buildMachineryHall({
         float fluid = mix(f0, f1, blend);
 
         float impactCore = exp(-distImp * distImp / 0.012);
-        float temp = clamp(0.26 + fluid * 0.44 + max(0.0, h) * 0.12 + ag * 0.08 + impactCore * 0.16, 0.0, 1.0);
+        float temp = clamp(0.26 + uTempBoost + fluid * 0.44 + max(0.0, h) * 0.12 + ag * 0.08 + impactCore * 0.16, 0.0, 1.0);
 
-        vec3 col = moltenBlackbody(temp) * 0.82;
-        // 轻微波浪坡度明暗调制，让 2D GPU 高度场波浪立体感更清晰
-        float slopeShade = 0.86 + 0.18 * max(0.0, dot(nWave, normalize(vec3(0.25, 1.0, 0.2))));
+        vec3 col = moltenBlackbody(temp) * uBrightness;
+        // 增强波浪坡度明暗对比，确保 2D GPU 高度场波峰/波谷层次清晰
+        float slopeShade = 0.72 + 0.34 * max(0.0, dot(nWave, normalize(vec3(0.32, 1.0, 0.25))));
         col *= slopeShade;
+
+        // 少量漂浮暗色浮渣：随径向流动从落点向外散开，落点核心与锅壁极近缘保持熔融净面
+        float slagEnable = smoothstep(0.0, 0.02, uSlagAmount);
+        vec2 slagCoord0 = vUv * uSlagScale + drift0 * 1.15;
+        vec2 slagCoord1 = vUv * uSlagScale + drift1 * 1.15 + vec2(4.3, 1.9);
+        float s0 = mFbm(slagCoord0 + vec2(uTime * 0.06, -uTime * 0.04));
+        float s1 = mFbm(slagCoord1 + vec2(-uTime * 0.05, uTime * 0.05));
+        float slagNoise = mix(s0, s1, blend);
+        float slagClear = smoothstep(0.09, 0.24, distImp) * smoothstep(0.495, 0.43, length(vUv - 0.5)) * slagEnable;
+        float slagThresh = mix(0.76, 0.38, clamp(uSlagAmount, 0.0, 1.0));
+        float slagMask = smoothstep(slagThresh, slagThresh + 0.09, slagNoise) * slagClear;
+        float slagRim = smoothstep(slagThresh - 0.045, slagThresh + 0.015, slagNoise) * (1.0 - slagMask) * slagClear;
+        vec3 slagColor = vec3(0.045, 0.014, 0.008) * (0.7 + 0.3 * mFbm(vUv * uSlagScale * 2.4));
+        col += vec3(0.65, 0.12, 0.015) * slagRim * 0.35 * uBrightness;
+        col = mix(col, slagColor, slagMask * clamp(uSlagDarkness, 0.0, 1.0));
 
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
@@ -1171,6 +1264,8 @@ export function buildMachineryHall({
     side: THREE.DoubleSide,
     uniforms: {
       uTime: moltenTimeUniform,
+      uBrightness: { value: MACHINERY_TUNING.moltenBrightness },
+      uTempBoost: { value: MACHINERY_TUNING.moltenTempBoost },
     },
     vertexShader: /* glsl */ `
       attribute float aArc;
@@ -1210,6 +1305,8 @@ export function buildMachineryHall({
     fragmentShader: /* glsl */ `
       precision highp float;
       uniform float uTime;
+      uniform float uBrightness;
+      uniform float uTempBoost;
       varying float vArc;
       varying float vCross;
       varying float vFallT;
@@ -1225,9 +1322,9 @@ export function buildMachineryHall({
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
         float ndotv = abs(dot(normalize(vWorldNormal), viewDir));
         float impactMatch = smoothstep(0.60, 1.0, vFallT) * 0.18;
-        float temp = clamp(0.26 + fluid * 0.44 + 0.12 * fallBlend * pow(ndotv, 0.75) + impactMatch, 0.0, 1.0);
+        float temp = clamp(0.26 + uTempBoost + fluid * 0.44 + 0.12 * fallBlend * pow(ndotv, 0.75) + impactMatch, 0.0, 1.0);
 
-        vec3 col = moltenBlackbody(temp) * 0.82;
+        vec3 col = moltenBlackbody(temp) * uBrightness;
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -1486,10 +1583,10 @@ export function buildMachineryHall({
   }
 
   // 4 座巨型炼钢铁水大锅与从侧壁清晰流入的倾斜溜槽
-  addCauldronWithChute('cauldron-sw', -9.2, -18.8, -1);
-  addCauldronWithChute('cauldron-se', 9.2, -18.8, 1);
-  addCauldronWithChute('cauldron-nw', -9.2, -39.8, -1);
-  addCauldronWithChute('cauldron-ne', 9.2, -39.8, 1);
+  addCauldronWithChute('cauldron-sw', -9.2, Z(-18.8), -1);
+  addCauldronWithChute('cauldron-se', 9.2, Z(-18.8), 1);
+  addCauldronWithChute('cauldron-nw', -9.2, Z(-39.8), -1);
+  addCauldronWithChute('cauldron-ne', 9.2, Z(-39.8), 1);
 
   // ------------------------------------------------------------
   // 5. 顶部高空工业照明灯 + 炽热铁水强照明（零 Shadow Map 开销，严控南界防穿墙）
@@ -1500,7 +1597,8 @@ export function buildMachineryHall({
     emissiveIntensity: 1.8,
     roughness: 0.3,
   });
-  for (const lz of [-17.5, -25.5, -33.5, -41.5]) {
+  for (const baseLz of [-17.5, -25.5, -33.5, -41.5]) {
+    const lz = Z(baseLz);
     const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.2, 8), darkSteelMat);
     rod.position.set(0, 12.1, lz);
     const housing = new THREE.Mesh(createBoxGeometryWithWorldUV(2.4, 0.24, 0.9, 1.2), darkSteelMat);
@@ -1508,32 +1606,49 @@ export function buildMachineryHall({
     const panel = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.08, 0.65), deckLampMat);
     panel.position.set(0, 10.8, lz);
     hallGroup.add(rod, housing, panel);
-
-    // 向下定向的无阴影桥面冷白聚光灯（严格限定照向桥面，绝不穿墙漏进房间 1）
-    const bridgeLight = new THREE.SpotLight(0xd8ecff, 42, 16, Math.PI / 3.2, 0.65, 2.0);
-    bridgeLight.position.set(0, 10.6, lz);
-    bridgeLight.target.position.set(0, 0, lz);
-    hallGroup.add(bridgeLight, bridgeLight.target);
   }
 
-  // 深渊铁水大锅炽热照明 + 齿轮平面暖琥珀侧光（南侧严控半径避免穿墙漏进房间 1）
+  // Use a lean set of PointLights in lightsParent so toggling Machinery Hall visibility never shifts
+  // NUM_SPOT_LIGHTS or NUM_POINT_LIGHTS (preventing mid-game WebGL shader recompilation freezes).
+  const bridgeLights = [];
+  // 紧贴实际顶灯灯板正下方（取消半空悬浮的虚空灯位）
+  for (const baseLz of [-25.5, -33.5]) {
+    const bridgeLight = new THREE.PointLight(0xd8ecff, 0, 24, 1.6);
+    bridgeLight.position.set(0, 10.55, Z(baseLz));
+    lightsParent.add(bridgeLight);
+    bridgeLights.push({ light: bridgeLight, base: MACHINERY_TUNING.bridgeLightIntensity });
+  }
+
+  // 4 座铁水大锅正上方一一对应强红橙照明（衰减放缓至 1.65，照亮吊桥底部与悬索）
   const moltenLights = [];
   for (const [lx, ly, lz, color, intensity, dist, isMolten] of [
-    [-9.2, -10.4, -19.8, 0xff4a10, 185, 10.6, true],
-    [9.2, -10.4, -19.8, 0xff4a10, 185, 10.6, true],
-    [-9.2, -10.4, -39.5, 0xff4a10, 210, 16.0, true],
-    [9.2, -10.4, -39.5, 0xff4a10, 210, 16.0, true],
-    [0, -10.8, -29.0, 0xff5e18, 120, 16.0, true],
-    [-4.8, -9.6, -28.8, 0xff7626, 78, 15.0, false],
-    [4.8, -9.6, -28.8, 0xff7626, 78, 15.0, false],
-    [-11.5, 3.0, -29.5, 0x8fb5d4, 34, 13.5, false],
-    [11.5, 3.0, -29.5, 0x8fb5d4, 34, 13.5, false],
+    [-9.2, -10.8, Z(-18.8), 0xff3b0a, 360, 22.5, true],
+    [9.2, -10.8, Z(-18.8), 0xff3b0a, 360, 22.5, true],
+    [-9.2, -10.8, Z(-39.8), 0xff3b0a, 360, 25.0, true],
+    [9.2, -10.8, Z(-39.8), 0xff3b0a, 360, 25.0, true],
   ]) {
-    const pLight = new THREE.PointLight(color, intensity, dist, 2.0);
+    const pLight = new THREE.PointLight(color, 0, dist, 1.65);
     pLight.position.set(lx, ly, lz);
-    hallGroup.add(pLight);
+    lightsParent.add(pLight);
     if (isMolten) {
-      moltenLights.push({ light: pLight, base: intensity, phase: lx * 0.7 + lz * 0.3 });
+      moltenLights.push({ light: pLight, base: intensity * MACHINERY_TUNING.moltenLightScale, phase: lx * 0.7 + lz * 0.3 });
+    }
+  }
+
+  function setLightsActive(active) {
+    for (const bl of bridgeLights) {
+      bl.light.intensity = active ? bl.base : 0;
+    }
+    if (!active) {
+      for (const ml of moltenLights) {
+        ml.light.intensity = 0;
+      }
+    }
+  }
+
+  function warmup(renderer) {
+    if (renderer) {
+      heightfieldSim.step(renderer, 0, 0);
     }
   }
 
@@ -1554,13 +1669,17 @@ export function buildMachineryHall({
       const ang = lk.phase + timeSec * lk.omega;
       const pinX = Math.cos(ang) * lk.crankR;
       const pinY = Math.sin(ang) * lk.crankR;
+      if (lk.crankArmMesh) {
+        lk.crankArmMesh.position.set(pinX * 0.5, pinY * 0.5, lk.z - 0.12);
+        lk.crankArmMesh.rotation.z = ang;
+      }
       lk.pin.position.set(pinX, pinY, lk.z);
       const disc = Math.max(0, lk.rodLen * lk.rodLen - pinY * pinY);
       const sliderX = pinX + lk.sliderDir * Math.sqrt(disc);
       lk.slider.position.set(sliderX, 0, lk.z);
       const dx = sliderX - pinX;
       const dy = -pinY;
-      lk.rodMesh.position.set((pinX + sliderX) * 0.5, pinY * 0.5, lk.z + 0.04);
+      lk.rodMesh.position.set((pinX + sliderX) * 0.5, pinY * 0.5, lk.z + 0.06);
       lk.rodMesh.rotation.z = Math.atan2(dy, dx);
     }
   }
@@ -1570,6 +1689,8 @@ export function buildMachineryHall({
   return {
     hallGroup,
     update,
+    setLightsActive,
+    warmup,
     isOnLanding(x, z) {
       return Math.abs(x) <= 4.6 && z >= LANDING_END_Z && z <= SOUTH_Z;
     },

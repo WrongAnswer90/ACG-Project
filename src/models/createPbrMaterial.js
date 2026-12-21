@@ -145,6 +145,19 @@ import envRustFloorMap from '../assets/textures/env_rust_floor.jpg';
 import envRustFloorRoughness from '../assets/textures/env_rust_floor_roughness.jpg';
 import envRustFloorMetalness from '../assets/textures/env_rust_floor_metalness.jpg';
 
+import brushedMap from '../assets/textures/f1_brushed_color.png';
+import brushedBump from '../assets/textures/f1_brushed_bump.png';
+import brushedRoughness from '../assets/textures/f1_brushed_roughness.png';
+import f1WhitePolymerMap from '../assets/textures/f1_white_polymer_color.png';
+import f1WhitePolymerRoughness from '../assets/textures/f1_white_polymer_roughness.png';
+import f1WhitePolymerBump from '../assets/textures/f1_white_polymer_bump.png';
+import f1CleanResinMap from '../assets/textures/f1_clean_resin_color.png';
+import f1CleanResinRoughness from '../assets/textures/f1_clean_resin_roughness.png';
+import f1CleanResinBump from '../assets/textures/f1_clean_resin_bump.png';
+import f1LightEquipmentMap from '../assets/textures/f1_light_equipment_color.png';
+import f1LightEquipmentRoughness from '../assets/textures/f1_light_equipment_roughness.png';
+import f1LightEquipmentBump from '../assets/textures/f1_light_equipment_bump.png';
+
 const textureLoader = new THREE.TextureLoader();
 const textureCache = new Map();
 let preloadPromise = null;
@@ -356,6 +369,42 @@ const TEXTURE_SETS = {
     normalMap: envFloorPlateNormal,
     normalScale: [1.1, 1.1],
   },
+  f1Gunmetal: {
+    map: brushedMap, roughnessMap: brushedRoughness, bumpMap: brushedBump,
+    color: 0x526372, bumpScale: 0.0007, metalness: 0.78, roughness: 0.32,
+  },
+  f1Copper: {
+    map: brushedMap, roughnessMap: brushedRoughness, bumpMap: brushedBump,
+    color: 0xff995d, bumpScale: 0.0004, metalness: 0.9, roughness: 0.27,
+  },
+  f1Ceramic: {
+    map: f1LightEquipmentMap, roughnessMap: brushedRoughness, bumpMap: f1LightEquipmentBump,
+    color: 0xd5dcd8, bumpScale: 0.002, metalness: 0.035, roughness: 0.74,
+  },
+  f1WhitePolymer: {
+    map: f1WhitePolymerMap,
+    roughnessMap: f1WhitePolymerRoughness,
+    bumpMap: f1WhitePolymerBump,
+    bumpScale: 0.004,
+    roughness: 1.0,
+    metalness: 0.02,
+  },
+  f1CleanResin: {
+    map: f1CleanResinMap,
+    roughnessMap: f1CleanResinRoughness,
+    bumpMap: f1CleanResinBump,
+    bumpScale: 0.0025,
+    roughness: 1.0,
+    metalness: 0.01,
+  },
+  f1LightEquipment: {
+    map: f1LightEquipmentMap,
+    roughnessMap: f1LightEquipmentRoughness,
+    bumpMap: f1LightEquipmentBump,
+    bumpScale: 0.004,
+    roughness: 1.0,
+    metalness: 0.025,
+  },
 };
 
 function loadTexture(url, isColor = false, onSettled) {
@@ -444,10 +493,11 @@ export function createRobotPbrMaterial(presetName) {
   const params = {
     map: loadTexture(preset.map, true),
     roughnessMap: loadTexture(preset.roughnessMap, false),
-    metalnessMap: loadTexture(preset.metalnessMap, false),
-    roughness: 1.0,
-    metalness: 1.0,
+    roughness: preset.roughness ?? 1.0,
+    metalness: preset.metalness ?? 1.0,
   };
+  if (preset.color !== undefined) params.color = preset.color;
+  if (preset.metalnessMap) params.metalnessMap = loadTexture(preset.metalnessMap, false);
   if (preset.bumpMap) {
     params.bumpMap = loadTexture(preset.bumpMap, false);
     params.bumpScale = preset.bumpScale;
@@ -466,7 +516,9 @@ export function createRobotPbrMaterial(presetName) {
   if (preset.side !== undefined) {
     params.side = preset.side;
   }
-  return new THREE.MeshStandardMaterial(params);
+  const material = new THREE.MeshStandardMaterial(params);
+  material.userData.pbrPreset = presetName;
+  return material;
 }
 
 /**

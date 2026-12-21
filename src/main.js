@@ -1,3 +1,6 @@
+import { B1_AMBIENT, F1_AMBIENT, MACHINERY_NORTH_Z, f1LightBlend } from './scene/f1Layout.js';
+import { MACHINERY_TUNING } from './scene/createMachineryHall.js';
+import { mountMainMenuScene } from './scene/createMainMenuScene.js';
 import './style.css';
 import * as THREE from 'three';
 import { createInput } from './input.js';
@@ -7,7 +10,8 @@ import { createScene } from './scene/createScene.js';
 import { createThirdPersonCamera } from './camera/thirdPersonCamera.js';
 import { createPlayerController } from './player/playerController.js';
 import { createDoorInteraction } from './systems/createDoorInteraction.js';
-import { createPickupInteraction } from './systems/createPickupInteraction.js';
+import { captureCheckpoint, readCheckpoint, restoreCheckpoint, saveCheckpoint } from './systems/checkpoint.js';
+import { canDock, createPickupInteraction } from './systems/createPickupInteraction.js';
 import { createRoom } from './scene/createRoom.js';
 import { createGameRoom } from './scene/createGameRoom.js';
 import { createIndustrialRoom } from './scene/createIndustrialRoom.js';
@@ -20,7 +24,9 @@ import { createMotionBlur } from './systems/createMotionBlur.js';
 import { createImpactSparks } from './systems/createImpactSparks.js';
 import { createBatteryArcFx } from './systems/createBatteryArcFx.js';
 import { createOilTrackSystem } from './systems/createOilTrackSystem.js';
-import { createHybridShadowSystem } from './systems/createHybridShadowSystem.js';
+import { createBakedLightmapSystem } from './systems/createBakedLightmapSystem.js';
+import { createMinimap } from './systems/createMinimap.js';
+import { collectShaderVariantTargets, compileShaderTargetsInBatches } from './systems/shaderWarmup.js';
 
 // 全局画面动态模糊参数（与履带专属动态模糊独立）
 const globalMotionBlurSettings = {
@@ -32,25 +38,161 @@ const globalMotionBlurSettings = {
 // 临时履带调试入口，改为 false 即可恢复原游戏和开始菜单。
 const TRACK_DEBUG = false;
 
+// 主菜单标题（直接修改这两个常量即可更改标题与副标题）
+const GAME_TITLE = 'LOW BATTERY';
+const GAME_SUBTITLE = '低电量 // SECTOR B1–F1';
+
 const app = document.querySelector('#app');
 let disposeGame;
+let disposeMenuEffects;
 let gameSession = 0;
 
 function showMainMenu() {
+  disposeMenuEffects?.();
+  disposeMenuEffects = null;
+  disposeGame?.();
+  app.classList.remove('is-dead');
+  const checkpoint = readCheckpoint();
+  app.innerHTML = `
+    <main class="start-menu">
+      <canvas id="menu-scene-canvas" class="start-menu__canvas" aria-hidden="true"></canvas>
+      <div class="start-menu__scrim" aria-hidden="true"></div>
+      <div class="start-menu__optic" aria-hidden="true">
+        <span class="optic-corner optic-corner--tl"></span>
+        <span class="optic-corner optic-corner--tr"></span>
+        <span class="optic-corner optic-corner--bl"></span>
+        <span class="optic-corner optic-corner--br"></span>
+        <div class="optic-meta optic-meta--tl"><span class="optic-dot"></span><span>EXT-OPTIC // CAM-01</span></div>
+        <div class="optic-meta optic-meta--tr">SECTOR B1 // FOUNDRY</div>
+        <div class="optic-meta optic-meta--bl">UNIT-04 STANDBY · LOW BATTERY</div>
+      </div>
+      <div class="start-menu__content">
+        <h1 class="menu-holo-title">${GAME_TITLE}</h1>
+        <div class="menu-holo-subtitle">${GAME_SUBTITLE}</div>
+        <nav class="menu-actions" aria-label="主菜单操作">
+          <button id="start-game" class="pause-btn pause-btn--primary" type="button">开始游戏</button>
+          ${checkpoint ? '<button id="continue-game" class="pause-btn" type="button">继续存档</button>' : ''}
+          <button id="menu-help-btn" class="pause-btn" type="button">玩法说明</button>
+          <button id="menu-quit-btn" class="pause-btn pause-btn--danger" type="button">退出游戏</button>
+        </nav>
+      </div>
+      <div class="start-menu__dev">
+        <button id="test-game-1" class="menu-dev-btn" type="button">测试模式1</button>
+        <button id="test-game-2" class="menu-dev-btn" type="button">测试模式2</button>
+      </div>
+      <section id="menu-help-modal" class="tutorial-modal pause-modal" role="dialog" aria-modal="true" aria-label="玩法说明" hidden>
+        <div class="tutorial-panel">
+          <div class="tutorial-panel__bg" aria-hidden="true"></div>
+          <svg class="tutorial-panel__svg" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
+            <polygon class="tutorial-panel__outline" points="24,20 340,20 394,74 936,74 976,114 976,576 600,576 546,522 64,522 24,482" />
+            <polygon class="tutorial-panel__inner-line" points="38,34 334,34 388,88 930,88 962,120 962,562 606,562 552,508 70,508 38,476" />
+            <polyline class="tutorial-panel__accent" points="24,88 24,20 112,20" />
+            <polyline class="tutorial-panel__accent" points="892,576 976,576 976,496" />
+          </svg>
+          <div class="tutorial-panel__tab-badge">FIELD MANUAL</div>
+          <div class="pause-panel__content">
+            <h2 class="tutorial-panel__title">操作与玩法说明</h2>
+            <div class="tutorial-panel__divider" aria-hidden="true"></div>
+            <div class="pause-help-grid">
+              <div class="pause-help-item"><kbd>W A S D</kbd><span>前进 / 后退 / 转向</span></div>
+              <div class="pause-help-item"><kbd>SHIFT</kbd><span>加速行驶（耗电加倍）</span></div>
+              <div class="pause-help-item"><kbd>鼠标</kbd><span>旋转第三人称视角</span></div>
+              <div class="pause-help-item"><kbd>长按 E</kbd><span>开关门、按钮与控制台</span></div>
+              <div class="pause-help-item"><kbd>长按 Q</kbd><span>拾取电池 / 对接充电桩</span></div>
+              <div class="pause-help-item"><kbd>双击 Q</kbd><span>消耗电池 +25% 电量并加速</span></div>
+              <div class="pause-help-item"><kbd>长按 SPACE</kbd><span>进入自由视角观察</span></div>
+              <div class="pause-help-item"><kbd>ESC</kbd><span>暂停 / 返回上一级</span></div>
+            </div>
+            <div class="pause-help-actions">
+              <button id="menu-help-close" class="pause-btn" type="button">返回主菜单</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div id="menu-black-fade" class="menu-black-fade" aria-hidden="true"></div>
+    </main>
+  `;
+  const menuCanvas = document.querySelector('#menu-scene-canvas');
+  if (menuCanvas) disposeMenuEffects = mountMainMenuScene(menuCanvas);
+
+  const helpModal = document.querySelector('#menu-help-modal');
+  const openHelp = () => {
+    helpModal.hidden = false;
+    void helpModal.offsetWidth;
+    requestAnimationFrame(() => helpModal.classList.add('is-visible'));
+  };
+  const closeHelp = () => {
+    helpModal.classList.remove('is-visible');
+    setTimeout(() => { if (!helpModal.classList.contains('is-visible')) helpModal.hidden = true; }, 320);
+  };
+  const onMenuEsc = (e) => {
+    if (e.code === 'Escape' && !helpModal.hidden) {
+      e.preventDefault();
+      closeHelp();
+    }
+  };
+  window.addEventListener('keydown', onMenuEsc);
+  const blackFade = document.querySelector('#menu-black-fade');
+  let launching = false;
+  let launchTimer = null;
+  const cleanupMenu = () => {
+    window.removeEventListener('keydown', onMenuEsc);
+    if (launchTimer) {
+      clearTimeout(launchTimer);
+      launchTimer = null;
+    }
+    disposeMenuEffects?.();
+    disposeMenuEffects = null;
+  };
+  const prevDisposeFx = disposeMenuEffects;
+  disposeMenuEffects = () => {
+    window.removeEventListener('keydown', onMenuEsc);
+    if (launchTimer) {
+      clearTimeout(launchTimer);
+      launchTimer = null;
+    }
+    prevDisposeFx?.();
+  };
+  const launchWithFade = (fn) => {
+    if (launching) return;
+    launching = true;
+    blackFade?.classList.add('is-active');
+    launchTimer = setTimeout(() => {
+      launchTimer = null;
+      cleanupMenu();
+      fn();
+    }, 560);
+  };
+
+  document.querySelector('#test-game-1').addEventListener('click', () => launchWithFade(() => startGame('test1')));
+  document.querySelector('#test-game-2').addEventListener('click', () => launchWithFade(() => startGame('test2')));
+  document.querySelector('#continue-game')?.addEventListener('click', () => launchWithFade(() => startGame('game', checkpoint)));
+  document.querySelector('#start-game').addEventListener('click', () => launchWithFade(() => startGame('game')));
+  document.querySelector('#menu-help-btn').addEventListener('click', openHelp);
+  document.querySelector('#menu-help-close').addEventListener('click', closeHelp);
+  document.querySelector('#menu-quit-btn').addEventListener('click', () => {
+    cleanupMenu();
+    try { window.close(); } catch { /* ignore */ }
+    showShutdownScreen();
+  });
+}
+
+function showShutdownScreen() {
+  disposeMenuEffects?.();
+  disposeMenuEffects = null;
   disposeGame?.();
   app.classList.remove('is-dead');
   app.innerHTML = `
-    <main class="start-menu">
-      <div class="menu-actions">
-        <button id="test-game-1" type="button">测试模式1</button>
-        <button id="test-game-2" type="button">测试模式2</button>
-        <button id="start-game" type="button">开始游戏</button>
-      </div>
+    <main class="shutdown-screen">
+      <section class="shutdown-card" aria-label="系统已离线">
+        <div class="shutdown-card__badge">SYSTEM OFFLINE // SESSION TERMINATED</div>
+        <h1>已退出运行</h1>
+        <p>机体已进入休眠待机状态。由于浏览器安全限制，如标签页未自动关闭，请直接关闭当前窗口；或点击下方按钮重新唤醒。</p>
+        <button id="shutdown-reboot-btn" class="pause-btn pause-btn--primary" type="button">重新唤醒 · 返回主菜单</button>
+      </section>
     </main>
   `;
-  document.querySelector('#test-game-1').addEventListener('click', () => startGame('test1'), { once: true });
-  document.querySelector('#test-game-2').addEventListener('click', () => startGame('test2'), { once: true });
-  document.querySelector('#start-game').addEventListener('click', () => startGame('game'), { once: true });
+  document.querySelector('#shutdown-reboot-btn')?.addEventListener('click', showMainMenu, { once: true });
 }
 
 function disposeScene(scene) {
@@ -75,7 +217,7 @@ function disposeScene(scene) {
   materials.forEach((material) => material.dispose());
 }
 
-async function startGame(mode = 'game') {
+async function startGame(mode = 'game', checkpoint = null) {
   disposeGame?.();
   const session = ++gameSession;
   app.classList.remove('is-dead');
@@ -95,6 +237,7 @@ async function startGame(mode = 'game') {
     <div class="impact-vignette" aria-hidden="true"></div>
     <div id="impact-noise" class="impact-noise" aria-hidden="true"></div>
     <div id="low-power-vignette" class="low-power-vignette" aria-hidden="true"></div>
+    <div id="low-power-big-flash" class="low-power-big-flash" aria-hidden="true"></div>
     <div id="low-power-blackout" class="low-power-blackout" aria-hidden="true"></div>
     <div id="power-surge-overlay" class="power-surge-overlay" aria-hidden="true"></div>
     <div id="speed-boost-overlay" class="speed-boost-overlay" aria-hidden="true"></div>
@@ -121,6 +264,33 @@ async function startGame(mode = 'game') {
       </div>
     </div>
     <div id="battery-overload-toast" class="battery-overload-toast" role="status">OVERLOAD // 核心过载禁止叠充</div>
+    <div id="intro-control-hint" class="intro-control-hint is-holo-hidden" role="status" aria-live="polite">
+      <span class="intro-control-hint__badge">SYSTEM ONLINE</span>
+      <span class="intro-control-hint__text"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 · <kbd>SHIFT</kbd> 加速 · 鼠标控制视角</span>
+    </div>
+    <div id="pickup-hold-hint" class="pickup-hold-hint is-holo-hidden" aria-hidden="true">
+      <span class="pickup-hold-hint__text">长按进行交互</span>
+      <span class="pickup-hold-hint__arrow">▶</span>
+    </div>
+    <section id="tutorial-modal" class="tutorial-modal" role="dialog" aria-modal="true" aria-label="系统操作说明" hidden>
+      <div id="tutorial-panel" class="tutorial-panel">
+        <div class="tutorial-panel__bg" aria-hidden="true"></div>
+        <svg class="tutorial-panel__svg" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
+          <polygon class="tutorial-panel__outline" points="24,20 340,20 394,74 936,74 976,114 976,576 600,576 546,522 64,522 24,482" />
+          <polygon class="tutorial-panel__inner-line" points="38,34 334,34 388,88 930,88 962,120 962,562 606,562 552,508 70,508 38,476" />
+          <polyline class="tutorial-panel__accent" points="24,88 24,20 112,20" />
+          <polyline class="tutorial-panel__accent" points="892,576 976,576 976,496" />
+        </svg>
+        <div id="tutorial-badge" class="tutorial-panel__tab-badge">SYSTEM GUIDE</div>
+        <div class="tutorial-panel__content">
+          <h2 id="tutorial-title" class="tutorial-panel__title">说明标题</h2>
+          <div class="tutorial-panel__divider" aria-hidden="true"></div>
+          <div id="tutorial-body" class="tutorial-panel__body"></div>
+          <div id="tutorial-tip" class="tutorial-panel__tip" hidden></div>
+        </div>
+        <div id="tutorial-esc-hint" class="tutorial-esc-hint">按 <kbd>ESC</kbd> 继续</div>
+      </div>
+    </section>
     <div id="door-prompt" class="door-prompt" hidden aria-label="按住 E 开关门">
       <svg class="door-prompt__frame" viewBox="0 0 60 60" aria-hidden="true">
         <path class="door-prompt__ticks" d="M 1 13 L 1 1 L 13 1 M 47 1 L 59 1 L 59 13 M 59 47 L 59 59 L 47 59 M 13 59 L 1 59 L 1 47" />
@@ -141,6 +311,7 @@ async function startGame(mode = 'game') {
       <span class="door-prompt__key">Q</span>
       <span class="door-prompt__tag">CELL</span>
     </div>
+    <div id="save-toast" role="status" class="save-toast"></div>
     <div id="battery-hud" class="battery-hud is-holo-hidden" aria-label="电池槽位（0 / 4）">
       <div class="battery-hud__header">
         <span>CELL BAY</span>
@@ -194,6 +365,118 @@ async function startGame(mode = 'game') {
       <canvas id="battery-arcs-canvas" class="battery-hud__arcs" aria-hidden="true"></canvas>
     </div>
     <div id="battery-overload-toast" class="battery-overload-toast" role="status">OVERLOAD // 核心过载禁止叠充</div>
+    <div id="intro-control-hint" class="intro-control-hint is-holo-hidden" role="status" aria-live="polite">
+      <span class="intro-control-hint__badge">SYSTEM ONLINE</span>
+      <span class="intro-control-hint__text"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动 · <kbd>SHIFT</kbd> 加速 · 鼠标控制视角</span>
+    </div>
+    <div id="pickup-hold-hint" class="pickup-hold-hint is-holo-hidden" aria-hidden="true">
+      <span class="pickup-hold-hint__text">长按进行交互</span>
+      <span class="pickup-hold-hint__arrow">▶</span>
+    </div>
+    <section id="tutorial-modal" class="tutorial-modal" role="dialog" aria-modal="true" aria-label="系统操作说明" hidden>
+      <div id="tutorial-panel" class="tutorial-panel">
+        <div class="tutorial-panel__bg" aria-hidden="true"></div>
+        <svg class="tutorial-panel__svg" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
+          <polygon class="tutorial-panel__outline" points="24,20 340,20 394,74 936,74 976,114 976,576 600,576 546,522 64,522 24,482" />
+          <polygon class="tutorial-panel__inner-line" points="38,34 334,34 388,88 930,88 962,120 962,562 606,562 552,508 70,508 38,476" />
+          <polyline class="tutorial-panel__accent" points="24,88 24,20 112,20" />
+          <polyline class="tutorial-panel__accent" points="892,576 976,576 976,496" />
+        </svg>
+        <div id="tutorial-badge" class="tutorial-panel__tab-badge">SYSTEM GUIDE</div>
+        <div class="tutorial-panel__content">
+          <h2 id="tutorial-title" class="tutorial-panel__title">说明标题</h2>
+          <div class="tutorial-panel__divider" aria-hidden="true"></div>
+          <div id="tutorial-body" class="tutorial-panel__body"></div>
+          <div id="tutorial-tip" class="tutorial-panel__tip" hidden></div>
+        </div>
+        <div id="tutorial-esc-hint" class="tutorial-esc-hint">按 <kbd>ESC</kbd> 继续</div>
+      </div>
+    </section>
+    <section id="pause-modal" class="tutorial-modal pause-modal" role="dialog" aria-modal="true" aria-label="游戏暂停菜单" hidden>
+      <div id="pause-panel" class="tutorial-panel">
+        <div class="tutorial-panel__bg" aria-hidden="true"></div>
+        <svg class="tutorial-panel__svg" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
+          <polygon class="tutorial-panel__outline" points="24,20 340,20 394,74 936,74 976,114 976,576 600,576 546,522 64,522 24,482" />
+          <polygon class="tutorial-panel__inner-line" points="38,34 334,34 388,88 930,88 962,120 962,562 606,562 552,508 70,508 38,476" />
+          <polyline class="tutorial-panel__accent" points="24,88 24,20 112,20" />
+          <polyline class="tutorial-panel__accent" points="892,576 976,576 976,496" />
+        </svg>
+        <div class="tutorial-panel__tab-badge">SYSTEM PAUSED</div>
+        <div class="pause-panel__content">
+          <div id="pause-main-view">
+            <h2 class="tutorial-panel__title">系统暂停</h2>
+            <div class="tutorial-panel__divider" aria-hidden="true"></div>
+            <div class="pause-actions">
+              <button id="pause-resume-btn" class="pause-btn pause-btn--primary" type="button">继续游戏</button>
+              <button id="pause-load-btn" class="pause-btn" type="button">读取存档</button>
+              <button id="pause-help-btn" class="pause-btn" type="button">玩法说明</button>
+              <button id="pause-menu-btn" class="pause-btn" type="button">返回主菜单</button>
+              <button id="pause-quit-btn" class="pause-btn pause-btn--danger" type="button">退出游戏</button>
+            </div>
+          </div>
+          <div id="pause-help-view" hidden>
+            <h2 class="tutorial-panel__title">操作与玩法说明</h2>
+            <div class="tutorial-panel__divider" aria-hidden="true"></div>
+            <div class="pause-help-grid">
+              <div class="pause-help-item"><kbd>W A S D</kbd><span>前进 / 后退 / 转向</span></div>
+              <div class="pause-help-item"><kbd>SHIFT</kbd><span>加速行驶（耗电加倍）</span></div>
+              <div class="pause-help-item"><kbd>鼠标</kbd><span>旋转第三人称视角</span></div>
+              <div class="pause-help-item"><kbd>长按 E</kbd><span>开关门、按钮与控制台</span></div>
+              <div class="pause-help-item"><kbd>长按 Q</kbd><span>拾取电池 / 对接充电桩</span></div>
+              <div class="pause-help-item"><kbd>双击 Q</kbd><span>消耗电池 +25% 电量并加速</span></div>
+              <div class="pause-help-item"><kbd>长按 SPACE</kbd><span>进入自由视角观察</span></div>
+              <div class="pause-help-item"><kbd>ESC</kbd><span>暂停 / 返回上一级</span></div>
+            </div>
+            <div class="pause-help-actions">
+              <button id="pause-help-back-btn" class="pause-btn" type="button">返回暂停菜单</button>
+            </div>
+          </div>
+        </div>
+        <div class="tutorial-esc-hint">按 <kbd>ESC</kbd> 继续</div>
+      </div>
+    </section>
+    <section id="pause-confirm-modal" class="tutorial-modal pause-confirm-modal" role="dialog" aria-modal="true" aria-label="确认操作" hidden>
+      <div id="pause-confirm-panel" class="tutorial-panel is-alert">
+        <div class="tutorial-panel__bg" aria-hidden="true"></div>
+        <svg class="tutorial-panel__svg" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
+          <polygon class="tutorial-panel__outline" points="24,20 340,20 394,74 936,74 976,114 976,576 600,576 546,522 64,522 24,482" />
+          <polygon class="tutorial-panel__inner-line" points="38,34 334,34 388,88 930,88 962,120 962,562 606,562 552,508 70,508 38,476" />
+          <polyline class="tutorial-panel__accent" points="24,88 24,20 112,20" />
+          <polyline class="tutorial-panel__accent" points="892,576 976,576 976,496" />
+        </svg>
+        <div class="tutorial-panel__tab-badge">WARNING // UNSAVED</div>
+        <div class="pause-confirm-panel__content">
+          <h2 class="tutorial-panel__title">未保存的进度将丢失</h2>
+          <div class="tutorial-panel__divider" aria-hidden="true"></div>
+          <p id="pause-confirm-desc" class="pause-confirm-desc">未保存的进度将丢失，确定要继续吗？</p>
+          <div class="pause-confirm-actions">
+            <button id="pause-confirm-ok-btn" class="pause-btn pause-btn--danger" type="button">确认</button>
+            <button id="pause-confirm-cancel-btn" class="pause-btn" type="button">取消</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="ending-modal" class="tutorial-modal ending-modal" role="dialog" aria-modal="true" aria-label="流程结束" hidden>
+      <div id="ending-panel" class="tutorial-panel">
+        <div class="tutorial-panel__bg" aria-hidden="true"></div>
+        <svg class="tutorial-panel__svg" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
+          <polygon class="tutorial-panel__outline" points="24,20 340,20 394,74 936,74 976,114 976,576 600,576 546,522 64,522 24,482" />
+          <polygon class="tutorial-panel__inner-line" points="38,34 334,34 388,88 930,88 962,120 962,562 606,562 552,508 70,508 38,476" />
+          <polyline class="tutorial-panel__accent" points="24,88 24,20 112,20" />
+          <polyline class="tutorial-panel__accent" points="892,576 976,576 976,496" />
+        </svg>
+        <div class="tutorial-panel__tab-badge">SECTOR CLEAR // END</div>
+        <div class="pause-panel__content">
+          <h2 class="tutorial-panel__title">抵达深渊尽头</h2>
+          <div class="tutorial-panel__divider" aria-hidden="true"></div>
+          <p class="ending-summary">你已穿过锈蚀气闸、解开高架吊桥、搭乘双层升降机，最终越过炽热炉海抵达巨型密封闸门前。本章节流程到此结束。</p>
+          <div class="ending-actions">
+            <button id="ending-menu-btn" class="pause-btn pause-btn--primary" type="button">返回主菜单</button>
+            <button id="ending-restart-btn" class="pause-btn" type="button">重新开始</button>
+          </div>
+        </div>
+      </div>
+    </section>
     <div class="hud" hidden>
       <h1>主角原型</h1>
       <p id="fps-status">当前帧率：采样中…</p>
@@ -212,6 +495,10 @@ async function startGame(mode = 'game') {
         <input id="shadows-enabled" type="checkbox" checked>
         启用实时阴影（Shadow Map）
       </label>
+      <div class="collision-control">
+        <button id="rebake-lightmaps" type="button">重新烘焙并保存静态光照图</button>
+        <output id="lightmap-status">未加载</output>
+      </div>
       <label class="collision-control">
         <input id="player-glow-enabled" type="checkbox">
         主角自身发光
@@ -269,7 +556,7 @@ async function startGame(mode = 'game') {
     <section id="elevator-modal" class="keypad-modal" role="dialog" aria-modal="true" aria-label="电梯楼层终端" hidden>
       <div class="keypad-panel elevator-panel">
         <div class="keypad-header">
-          <span>ELEVATOR CONTROL // LIFT-03</span>
+          <span id="elevator-title">ELEVATOR CONTROL // LIFT A</span>
           <button id="elevator-close" type="button" class="keypad-close" aria-label="关闭">ESC</button>
         </div>
         <div id="elevator-current-badge" class="elevator-floor-badge">CURRENT: B1</div>
@@ -280,19 +567,37 @@ async function startGame(mode = 'game') {
           <button type="button" class="elevator-key is-locked" data-floor="F2"><span>F2</span><span class="elevator-key-tag">LOCKED</span></button>
           <button type="button" class="elevator-key" data-floor="F1"><span>F1</span><span class="elevator-key-tag">ACCESS</span></button>
           <button type="button" class="elevator-key" data-floor="B1"><span>B1</span><span class="elevator-key-tag">ACCESS</span></button>
-          <button type="button" class="elevator-key" data-floor="OPEN"><span>OPEN</span><span class="elevator-key-tag">DOOR</span></button>
         </div>
       </div>
     </section>
     <section class="death-screen" role="dialog" aria-modal="true" aria-labelledby="failure-title" hidden>
-      <div class="death-content">
-        <h1 id="failure-title">失败</h1>
-        <div class="death-actions">
-          <button id="return-menu" type="button">返回主菜单</button>
-          <button id="retry-game" type="button">重试</button>
+      <div class="tutorial-panel is-dead-grey">
+        <div class="tutorial-panel__bg" aria-hidden="true"></div>
+        <svg class="tutorial-panel__svg" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
+          <polygon class="tutorial-panel__outline" points="24,20 340,20 394,74 936,74 976,114 976,576 600,576 546,522 64,522 24,482" />
+          <polygon class="tutorial-panel__inner-line" points="38,34 334,34 388,88 930,88 962,120 962,562 606,562 552,508 70,508 38,476" />
+          <polyline class="tutorial-panel__accent" points="24,88 24,20 112,20" />
+          <polyline class="tutorial-panel__accent" points="892,576 976,576 976,496" />
+        </svg>
+        <div class="tutorial-panel__tab-badge">POWER DEPLETED // OFFLINE</div>
+        <div class="death-panel__content">
+          <h1 id="failure-title">核心电量耗尽</h1>
+          <div class="tutorial-panel__divider" aria-hidden="true"></div>
+          <p class="death-desc">你的电量已彻底耗尽，驱动系统停止响应。机体在冰冷的厂区中陷入沉寂，未能完成自己的使命。</p>
+          <div class="death-actions">
+            <button id="retry-checkpoint" class="pause-btn pause-btn--grey" type="button" hidden>从存档点继续</button>
+            <button id="retry-game" class="pause-btn pause-btn--grey" type="button">重新开始</button>
+            <button id="return-menu" class="pause-btn pause-btn--grey" type="button">返回主菜单</button>
+          </div>
         </div>
       </div>
     </section>
+    <div id="minimap-backdrop" class="minimap-backdrop" aria-hidden="true"></div>
+    <div id="minimap-wrap" class="minimap-wrap" hidden>
+      <canvas id="minimap-canvas" class="minimap-canvas" aria-hidden="true"></canvas>
+      <span id="minimap-floor" class="minimap-floor">B1</span>
+      <span id="minimap-hint" class="minimap-hint"><kbd>M</kbd> 放大</span>
+    </div>
   `;
 
   const sceneFade = document.querySelector('#scene-fade');
@@ -394,7 +699,7 @@ async function startGame(mode = 'game') {
       outdoorLighting: false,
       showGrid: false,
       showDefaultGround: false,
-      indoorAmbientIntensity: 0.22,
+      indoorAmbientIntensity: B1_AMBIENT,
       backgroundColor: 0x0b0e12,
       fogColor: 0x0b0e12,
       fogNear: 14,
@@ -402,6 +707,7 @@ async function startGame(mode = 'game') {
     });
     room = createIndustrialRoom();
   }
+  const indoorAmbient = scene.children.find((child) => child.isAmbientLight);
   scene.add(room.group);
   setLoadingStageRange(56, 68, 'ASSEMBLING ROBOT', '', 3.5);
   await yieldFrame();
@@ -473,12 +779,14 @@ async function startGame(mode = 'game') {
   const deathDetector = createDeathDetector(physics);
   const doorController = createDoorController(room, physics);
   room.attachDoorController?.(doorController);
+  if (checkpoint) restoreCheckpoint(checkpoint, room, doorController, physics, player);
   const colliderDebug = createColliderDebug(physics);
   scene.add(colliderDebug.group);
   let dead = false;
 
   const cameraController = createThirdPersonCamera(player, room, doorController, {
-    introDuration: mode === 'game' ? 3.8 : 1.8,
+    introDuration: checkpoint ? 0 : mode === 'game' ? 3.8 : 1.8,
+    initialHeading: checkpoint ? getWrappedPlayerHeading(checkpoint.rotation) : 0,
   });
   const camera = cameraController.camera;
   const playerController = createPlayerController(physics);
@@ -500,9 +808,9 @@ async function startGame(mode = 'game') {
   const WAKE_HEAD_TILT_ROLL = 0.16;
   const WAKE_HEAD_TILT_START = 0.58;
   const WAKE_HEAD_TILT_END = 0.98;
-  let wakeUpActive = mode === 'game';
+  let wakeUpActive = mode === 'game' && !checkpoint;
   let wakeUpElapsed = 0;
-  let power = wakeUpActive ? WAKE_START_POWER : POWER_MAX;
+  let power = checkpoint?.power ?? (wakeUpActive ? WAKE_START_POWER : POWER_MAX);
 
   const smoothstep01 = (edge0, edge1, x) => {
     const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
@@ -511,11 +819,11 @@ async function startGame(mode = 'game') {
 
   if (wakeUpActive) {
     player.userData.setWakePose({
-      bodyLower: -0.22,
-      bodyPitch: -0.18,
+      bodyLower: -0.15,
+      bodyPitch: -0.14,
       neckPitch: -0.24,
       headPitch: -0.30,
-      armPitch: 0.35,
+      armPitch: 0.56,
       neckYaw: 0,
       headRoll: 0,
       shiver: 0,
@@ -543,10 +851,10 @@ async function startGame(mode = 'game') {
 
   function updatePowerEffects(time = performance.now()) {
     const powerPercent = Math.ceil(power);
-    powerHudValue.textContent = `${powerPercent}%`;
+    powerHudValue.textContent = pickupInteraction.charging ? `充电中  ${Math.floor(power)}%` : `${powerPercent}%`;
     powerHudFill.style.transform = `scaleX(${(power / POWER_MAX).toFixed(5)})`;
     powerHud.classList.toggle('is-low-power', power < 20);
-    powerHud.classList.toggle('is-surging', powerSurgeRemaining > 0.01 || powerSurgeFx > 0.05);
+    powerHud.classList.toggle('is-surging', pickupInteraction.charging || powerSurgeRemaining > 0.01 || powerSurgeFx > 0.05);
     if (document.activeElement !== powerSlider) {
       powerSlider.value = power.toFixed(1);
     }
@@ -588,13 +896,13 @@ async function startGame(mode = 'game') {
   powerMinus1.addEventListener('click', onPowerMinus1);
   powerPlus1.addEventListener('click', onPowerPlus1);
 
-  let batteryCount = 0;
-  let playableElapsed = 0;
+  let batteryCount = checkpoint?.batteryCount ?? 0;
+  let playableElapsed = checkpoint ? 1 : 0;
   let powerHudRevealed = false;
   let batteryHudRevealed = false;
 
   // 全息横向矩形故障显影 + 局部行左右撕裂形变控制器（主面板始终保持完全静止，绝不整体抖动）
-  function createHoloHudController(el) {
+  function createHoloHudController(el, { revealDuration = 1.45, onRevealComplete = null } = {}) {
     const canvas = document.createElement('canvas');
     canvas.className = 'holo-glitch-canvas';
     canvas.setAttribute('aria-hidden', 'true');
@@ -611,7 +919,7 @@ async function startGame(mode = 'game') {
       return s;
     });
 
-    const REVEAL_DURATION = 1.45;
+    const REVEAL_DURATION = revealDuration;
     let state = 'hidden'; // 'hidden' | 'revealing' | 'idle'
     let revealTime = 0;
     let nextGlitchIn = 3.5 + Math.random() * 4.0;
@@ -720,10 +1028,21 @@ async function startGame(mode = 'game') {
         state = 'revealing';
         revealTime = 0;
         tickAccum = 0;
-        el.classList.remove('is-holo-hidden');
+        el.classList.remove('is-holo-hidden', 'is-fading-out');
         el.style.opacity = '0';
         el.style.transform = '';
         syncBounds();
+      },
+      hide() {
+        state = 'hidden';
+        revealTime = 0;
+        glitchLeft = 0;
+        tickAccum = 0;
+        clearGlitch();
+        el.classList.remove('is-fading-out');
+        el.classList.add('is-holo-hidden');
+        el.style.opacity = '';
+        el.style.transform = '';
       },
       update(dt) {
         if (state === 'hidden' || dt <= 0) return;
@@ -754,6 +1073,7 @@ async function startGame(mode = 'game') {
             el.style.opacity = '';
             clearGlitch();
             nextGlitchIn = 3.5 + Math.random() * 4.0;
+            onRevealComplete?.();
           }
           return;
         }
@@ -788,13 +1108,455 @@ async function startGame(mode = 'game') {
   const batteryHudCount = document.querySelector('#battery-hud-count');
   const batterySlotWraps = Array.from(batteryHud.querySelectorAll('.battery-slot__wrap'));
   const batterySlots = Array.from(batteryHud.querySelectorAll('.battery-slot'));
+  const introControlHint = document.querySelector('#intro-control-hint');
+  const pickupHoldHint = document.querySelector('#pickup-hold-hint');
+  const tutorialModal = document.querySelector('#tutorial-modal');
+  const tutorialPanel = document.querySelector('#tutorial-panel');
+  const tutorialBadge = document.querySelector('#tutorial-badge');
+  const tutorialTitle = document.querySelector('#tutorial-title');
+  const tutorialBody = document.querySelector('#tutorial-body');
+  const tutorialTip = document.querySelector('#tutorial-tip');
+  const pauseModal = document.querySelector('#pause-modal');
+  const pausePanel = document.querySelector('#pause-panel');
+  const pauseMainView = document.querySelector('#pause-main-view');
+  const pauseHelpView = document.querySelector('#pause-help-view');
+  const pauseResumeBtn = document.querySelector('#pause-resume-btn');
+  const pauseLoadBtn = document.querySelector('#pause-load-btn');
+  const pauseHelpBtn = document.querySelector('#pause-help-btn');
+  const pauseHelpBackBtn = document.querySelector('#pause-help-back-btn');
+  const pauseMenuBtn = document.querySelector('#pause-menu-btn');
+  const pauseQuitBtn = document.querySelector('#pause-quit-btn');
+  const pauseConfirmModal = document.querySelector('#pause-confirm-modal');
+  const pauseConfirmDesc = document.querySelector('#pause-confirm-desc');
+  const pauseConfirmOkBtn = document.querySelector('#pause-confirm-ok-btn');
+  const pauseConfirmCancelBtn = document.querySelector('#pause-confirm-cancel-btn');
+  let confirmFadeTimer = null;
+  const endingModal = document.querySelector('#ending-modal');
+  const endingPanel = document.querySelector('#ending-panel');
+  const endingMenuBtn = document.querySelector('#ending-menu-btn');
+  const endingRestartBtn = document.querySelector('#ending-restart-btn');
+  const minimapBackdrop = document.querySelector('#minimap-backdrop');
+  const minimapWrap = document.querySelector('#minimap-wrap');
+  const minimapCanvas = document.querySelector('#minimap-canvas');
+  const minimapFloorEl = document.querySelector('#minimap-floor');
+  const minimapHintEl = document.querySelector('#minimap-hint');
+  const minimap = createMinimap({ canvas: minimapCanvas, floorLabelEl: minimapFloorEl, wrapEl: minimapWrap });
+  let minimapExpanded = false;
+  const lowPowerBigFlashEl = document.querySelector('#low-power-big-flash');
+
+  let introGuideShown = false;
+  let introGuideTimer = 0;
+  let pickupHoldHintShown = false;
+  let pickupHoldHintTimer = 0;
+  let batteryRevealLock = false;
+  let batteryTutorialShown = false;
+  let tutorialModalOpen = false;
+  let pauseMenuOpen = false;
+  let pauseHelpOpen = false;
+  let pendingPauseAction = null;
+  let gameEnded = false;
+  let pauseFadeTimer = null;
+  let endingFadeTimer = null;
+  let lowPowerTutorialTriggered = Boolean(checkpoint && checkpoint.power < 20);
+  let lowPowerStage = 'idle'; // 'idle' | 'wait-anim' | 'pause' | 'done'
+  let lowPowerPauseTimer = 0;
+  let lowPowerBigFlash = 0;
+
   const powerHolo = createHoloHudController(powerHud);
-  const batteryHolo = createHoloHudController(batteryHud);
+  const introGuideHolo = createHoloHudController(introControlHint, { revealDuration: 0.75 });
+  const pickupHoldHintHolo = createHoloHudController(pickupHoldHint, { revealDuration: 0.55 });
+  const tutorialPanelHolo = createHoloHudController(tutorialPanel, { revealDuration: 0.55 });
+  const pausePanelHolo = createHoloHudController(pausePanel, { revealDuration: 0.45 });
+  const endingPanelHolo = createHoloHudController(endingPanel, { revealDuration: 0.55 });
+
+  const TUTORIAL_CONTENT = {
+    battery: {
+      badge: 'CELL MODULE // 12V 应急电池',
+      title: '便携式 12V 工业电池',
+      items: [
+        '<strong>拾取存储：</strong>按住 <kbd>Q</kbd> 将电池收入右下角电池槽，最多可携带 <strong>4 块</strong>。',
+        '<strong>应急充能与加速：</strong>快速<strong>双击 <kbd>Q</kbd></strong> 消耗一块电池，立即恢复 <strong>+25% 电量</strong>，并开启 <strong>5 秒</strong>过载加速（期间不消耗电量）。',
+        '<strong>过载保护：</strong>过载加速期间禁止连续叠充，需等待本次效果结束后再使用。',
+      ],
+      tip: 'TIPS：建议紧急情况下再使用电池哦~',
+    },
+    'low-power': {
+      alert: true,
+      badge: 'POWER ALERT // 低电量警告',
+      title: '核心电量过低警告',
+      items: [
+        '<strong>实时耗电速率：</strong>静止不动约 <strong>0.2% / 秒</strong>，正常移动约 <strong>0.4% / 秒</strong>，按住 <kbd>SHIFT</kbd> 加速行驶约 <strong>0.8% / 秒</strong>。',
+        '<strong>低电量警示：</strong>当电量低于 <strong>20%</strong> 时，屏幕边缘会持续<strong>闪烁红光</strong>并发出失色警告。',
+        '<strong>核心断电风险：</strong>当电量降至 <strong>0%</strong> 时，机体将彻底断电关机（<strong>直接死亡</strong>）。',
+      ],
+      tip: 'TIPS：危急时刻可快速双击 Q 使用携带的电池，立即补充 +25% 电量并获得 5 秒免耗电加速。',
+    },
+  };
+
+  function openTutorialModal(kind) {
+    const content = TUTORIAL_CONTENT[kind];
+    if (!content || dead) return;
+    doorInteraction.stop();
+    pickupInteraction.stop();
+    doorPrompt.hidden = true;
+    pickupPrompt.hidden = true;
+    if (pickupHoldHintTimer > 0) {
+      pickupHoldHintTimer = 0;
+      pickupHoldHintHolo.hide();
+    }
+    physics.playerBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    physics.playerBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    const bodyPos = physics.playerBody.translation();
+    const bodyRot = physics.playerBody.rotation();
+    currentPhysicsPosition.set(bodyPos.x, bodyPos.y, bodyPos.z);
+    previousPhysicsPosition.copy(currentPhysicsPosition);
+    currentPhysicsRotation.set(bodyRot.x, bodyRot.y, bodyRot.z, bodyRot.w);
+    previousPhysicsRotation.copy(currentPhysicsRotation);
+    previousPhysicsHeading = currentPhysicsHeading;
+    physicsAccumulator = 0;
+    input.resetMouseMovement();
+    tutorialBadge.textContent = content.badge;
+    tutorialTitle.textContent = content.title;
+    tutorialBody.innerHTML = content.items
+      .map((html) => `<div class="tutorial-panel__item"><span class="tutorial-panel__bullet" aria-hidden="true"></span><div>${html}</div></div>`)
+      .join('');
+    tutorialTip.textContent = content.tip || '';
+    tutorialTip.hidden = !content.tip;
+    tutorialPanel.classList.toggle('is-alert', Boolean(content.alert));
+    tutorialModalOpen = true;
+    tutorialModal.classList.remove('is-visible');
+    tutorialModal.hidden = false;
+    void tutorialModal.offsetWidth;
+    requestAnimationFrame(() => {
+      if (tutorialModalOpen) tutorialModal.classList.add('is-visible');
+    });
+    tutorialPanelHolo.hide();
+    tutorialPanelHolo.triggerReveal();
+    wasPointerLocked = false;
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  }
+
+  const PAUSE_COOLDOWN_MS = 500;
+  let pauseMenuCooldownUntil = 0;
+  let pendingPointerLock = false;
+  const POINTER_LOCK_GESTURE_KEYS = new Set([
+    'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'KeyE', 'KeyQ', 'Space',
+  ]);
+
+  function armPauseCooldown(ms = PAUSE_COOLDOWN_MS) {
+    pauseMenuCooldownUntil = Math.max(pauseMenuCooldownUntil, performance.now() + ms);
+  }
+
+  function requestPointerLockSilently() {
+    if (dead || gameEnded) return;
+    pendingPointerLock = true;
+    input.requestPointerLock({ silent: true });
+  }
+
+  function onPendingPointerLockGesture(event) {
+    if (!pendingPointerLock || input.pointerLocked) return;
+    if (dead || gameEnded || pauseMenuOpen || tutorialModalOpen || keypadOpen || elevatorPanelOpen || document.activeElement instanceof HTMLInputElement) return;
+    if (event.type === 'keydown' && !POINTER_LOCK_GESTURE_KEYS.has(event.code)) return;
+    input.requestPointerLock({ silent: true });
+  }
+  window.addEventListener('keydown', onPendingPointerLockGesture);
+  window.addEventListener('pointerdown', onPendingPointerLockGesture);
+
+  function closeTutorialModal({ lockPointer = false } = {}) {
+    if (!tutorialModalOpen) return;
+    tutorialModalOpen = false;
+    tutorialModal.classList.remove('is-visible');
+    tutorialPanelHolo.hide();
+    tutorialModal.hidden = true;
+    physicsAccumulator = 0;
+    previousTime = performance.now();
+    input.resetMouseMovement();
+    armPauseCooldown();
+    if (lockPointer) requestPointerLockSilently();
+  }
+
+  function setMinimapExpanded(expanded) {
+    if (minimapExpanded === expanded) return;
+    minimapExpanded = expanded;
+    minimapWrap.classList.toggle('is-expanded', expanded);
+    minimapBackdrop.classList.toggle('is-visible', expanded);
+    minimapHintEl.innerHTML = expanded ? '<kbd>ESC</kbd> / <kbd>M</kbd> 收起' : '<kbd>M</kbd> 放大';
+    if (expanded) {
+      freezeSimulationForOverlay();
+      pendingPointerLock = false;
+      wasPointerLocked = false;
+      if (document.pointerLockElement) document.exitPointerLock?.();
+    } else {
+      armPauseCooldown();
+      physicsAccumulator = 0;
+      previousTime = performance.now();
+      input.resetMouseMovement();
+      requestPointerLockSilently();
+    }
+  }
+
+  function closeExpandedMinimap() {
+    setMinimapExpanded(false);
+  }
+
+  function onMinimapKeyDown(event) {
+    if (event.repeat) return;
+    if (event.code === 'Escape' && minimapExpanded) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeExpandedMinimap();
+      return;
+    }
+    if (event.code === 'KeyM' && mode === 'game') {
+      if (dead || gameEnded || wakeUpActive || pauseMenuOpen || tutorialModalOpen || keypadOpen || elevatorPanelOpen || cameraController.freeCamActive || document.activeElement instanceof HTMLInputElement) return;
+      event.preventDefault();
+      setMinimapExpanded(!minimapExpanded);
+    }
+  }
+  window.addEventListener('keydown', onMinimapKeyDown, true);
+  minimapBackdrop.addEventListener('click', closeExpandedMinimap);
+
+  function onTutorialKeyDown(event) {
+    if (!tutorialModalOpen) return;
+    if (event.code === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeTutorialModal({ lockPointer: true });
+    }
+  }
+  window.addEventListener('keydown', onTutorialKeyDown, true);
+
+  function freezeSimulationForOverlay() {
+    doorInteraction.stop();
+    pickupInteraction.stop();
+    doorPrompt.hidden = true;
+    pickupPrompt.hidden = true;
+    physics.playerBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    physics.playerBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    const bodyPos = physics.playerBody.translation();
+    const bodyRot = physics.playerBody.rotation();
+    currentPhysicsPosition.set(bodyPos.x, bodyPos.y, bodyPos.z);
+    previousPhysicsPosition.copy(currentPhysicsPosition);
+    currentPhysicsRotation.set(bodyRot.x, bodyRot.y, bodyRot.z, bodyRot.w);
+    previousPhysicsRotation.copy(currentPhysicsRotation);
+    previousPhysicsHeading = currentPhysicsHeading;
+    physicsAccumulator = 0;
+    input.resetMouseMovement();
+  }
+
+  function closePauseConfirm() {
+    pendingPauseAction = null;
+    pauseConfirmModal.classList.remove('is-visible');
+    if (confirmFadeTimer) clearTimeout(confirmFadeTimer);
+    confirmFadeTimer = setTimeout(() => {
+      confirmFadeTimer = null;
+      if (!pendingPauseAction) pauseConfirmModal.hidden = true;
+    }, 300);
+  }
+
+  function showPauseMainView() {
+    pauseHelpOpen = false;
+    closePauseConfirm();
+    pauseMainView.hidden = false;
+    pauseHelpView.hidden = true;
+    const saved = readCheckpoint();
+    pauseLoadBtn.disabled = !saved;
+    pauseLoadBtn.textContent = saved ? '读取存档' : '读取存档（暂无存档）';
+  }
+
+  function openPauseConfirm(actionLabel, onConfirm) {
+    if (confirmFadeTimer) {
+      clearTimeout(confirmFadeTimer);
+      confirmFadeTimer = null;
+    }
+    pendingPauseAction = onConfirm;
+    pauseConfirmDesc.textContent = `未保存的进度将丢失，确定要${actionLabel}吗？`;
+    pauseConfirmModal.classList.remove('is-visible');
+    pauseConfirmModal.hidden = false;
+    void pauseConfirmModal.offsetWidth;
+    requestAnimationFrame(() => {
+      if (pendingPauseAction) pauseConfirmModal.classList.add('is-visible');
+    });
+  }
+
+  function openPauseMenu() {
+    if (dead || gameEnded || minimapExpanded || tutorialModalOpen || keypadOpen || elevatorPanelOpen || wakeUpActive || pauseMenuOpen) return;
+    if (performance.now() < pauseMenuCooldownUntil) return;
+    if (pauseFadeTimer) {
+      clearTimeout(pauseFadeTimer);
+      pauseFadeTimer = null;
+    }
+    freezeSimulationForOverlay();
+    pauseMenuOpen = true;
+    pendingPointerLock = false;
+    wasPointerLocked = false;
+    showPauseMainView();
+    pauseModal.classList.remove('is-visible');
+    pauseModal.hidden = false;
+    void pauseModal.offsetWidth;
+    requestAnimationFrame(() => {
+      if (pauseMenuOpen) pauseModal.classList.add('is-visible');
+    });
+    pausePanelHolo.hide();
+    pausePanelHolo.triggerReveal();
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  }
+
+  function closePauseMenu({ lockPointer = true } = {}) {
+    if (!pauseMenuOpen) return;
+    pauseMenuOpen = false;
+    pauseHelpOpen = false;
+    closePauseConfirm();
+    pauseModal.classList.remove('is-visible');
+    pausePanelHolo.hide();
+    if (pauseFadeTimer) clearTimeout(pauseFadeTimer);
+    pauseFadeTimer = setTimeout(() => {
+      pauseFadeTimer = null;
+      if (!pauseMenuOpen) pauseModal.hidden = true;
+    }, 340);
+    physicsAccumulator = 0;
+    previousTime = undefined;
+    input.resetMouseMovement();
+    armPauseCooldown();
+    if (lockPointer) requestPointerLockSilently();
+  }
+
+  function triggerGameEnding() {
+    if (dead || gameEnded) return;
+    if (pauseMenuOpen) closePauseMenu({ lockPointer: false });
+    if (minimapExpanded) {
+      minimapExpanded = false;
+      minimapWrap.classList.remove('is-expanded');
+      minimapBackdrop.classList.remove('is-visible');
+    }
+    minimapWrap.hidden = true;
+    if (endingFadeTimer) {
+      clearTimeout(endingFadeTimer);
+      endingFadeTimer = null;
+    }
+    freezeSimulationForOverlay();
+    gameEnded = true;
+    pendingPointerLock = false;
+    wasPointerLocked = false;
+    endingModal.classList.remove('is-visible');
+    endingModal.hidden = false;
+    void endingModal.offsetWidth;
+    requestAnimationFrame(() => {
+      if (gameEnded) endingModal.classList.add('is-visible');
+    });
+    endingPanelHolo.hide();
+    endingPanelHolo.triggerReveal();
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  }
+
+  function onPauseKeyDown(event) {
+    if (event.code !== 'Escape' || event.repeat) return;
+    if (pauseMenuOpen) {
+      event.preventDefault();
+      if (pendingPauseAction) closePauseConfirm();
+      else if (pauseHelpOpen) showPauseMainView();
+      else closePauseMenu({ lockPointer: true });
+      return;
+    }
+    if (dead || gameEnded || tutorialModalOpen || keypadOpen || elevatorPanelOpen || cameraController.freeCamActive || wakeUpActive || batteryRevealLock || lowPowerStage === 'pause' || document.activeElement instanceof HTMLInputElement) return;
+    event.preventDefault();
+    openPauseMenu();
+  }
+
+  const onPauseResumeClick = () => closePauseMenu({ lockPointer: true });
+  const onPauseLoadClick = () => {
+    if (!readCheckpoint()) return;
+    openPauseConfirm('读取存档', () => {
+      const cp = readCheckpoint();
+      if (cp) startGame('game', cp);
+    });
+  };
+  const onPauseHelpClick = () => {
+    pauseHelpOpen = true;
+    closePauseConfirm();
+    pauseMainView.hidden = true;
+    pauseHelpView.hidden = false;
+  };
+  const onPauseMenuClick = () => openPauseConfirm('返回主菜单', showMainMenu);
+  const onPauseQuitClick = () => openPauseConfirm('退出游戏', () => {
+    try { window.close(); } catch { /* 浏览器阻止脚本关闭标签页时走待机页 */ }
+    showShutdownScreen();
+  });
+  const onPauseConfirmOkClick = () => {
+    const action = pendingPauseAction;
+    closePauseConfirm();
+    if (action) action();
+  };
+  const onEndingRestartClick = () => startGame('game');
+
+  window.addEventListener('keydown', onPauseKeyDown);
+  pauseResumeBtn.addEventListener('click', onPauseResumeClick);
+  pauseLoadBtn.addEventListener('click', onPauseLoadClick);
+  pauseHelpBtn.addEventListener('click', onPauseHelpClick);
+  pauseHelpBackBtn.addEventListener('click', showPauseMainView);
+  pauseMenuBtn.addEventListener('click', onPauseMenuClick);
+  pauseQuitBtn.addEventListener('click', onPauseQuitClick);
+  pauseConfirmOkBtn.addEventListener('click', onPauseConfirmOkClick);
+  pauseConfirmCancelBtn.addEventListener('click', closePauseConfirm);
+  endingMenuBtn.addEventListener('click', showMainMenu);
+  endingRestartBtn.addEventListener('click', onEndingRestartClick);
+
+  const batteryHolo = createHoloHudController(batteryHud, {
+    onRevealComplete() {
+      if (batteryRevealLock) {
+        batteryRevealLock = false;
+        if (mode === 'game' && !batteryTutorialShown && !dead) {
+          batteryTutorialShown = true;
+          openTutorialModal('battery');
+        }
+      }
+    },
+  });
+  if (checkpoint?.collectedIds.length) {
+    batteryHudRevealed = batteryTutorialShown = pickupHoldHintShown = true;
+    batteryHolo.triggerReveal();
+    for (let i = 0; i < batteryCount; i++) {
+      batterySlotWraps[i].classList.add('is-filled');
+      batterySlots[i].classList.add('is-filled');
+    }
+    batteryHudCount.textContent = `${batteryCount}/${MAX_BATTERY_SLOTS}`;
+    batteryHud.setAttribute('aria-label', `电池槽位（${batteryCount} / ${MAX_BATTERY_SLOTS}）`);
+  }
+  const saveToast = document.querySelector('#save-toast');
+  let savedUntil = 0;
+  function saveAtDock() {
+    const data = captureCheckpoint(room, doorController, physics.playerBody, power, POWER_MAX, batteryCount);
+    const ok = saveCheckpoint(data);
+    savedUntil = ok ? performance.now() + 3000 : 0;
+    saveToast.textContent = ok ? '✓  已自动保存' : '⚠  存档写入失败';
+    saveToast.style.bottom = (batteryHud.offsetHeight + 40) + 'px';
+    saveToast.classList.toggle('is-error', !ok);
+    saveToast.classList.remove('is-visible');
+    void saveToast.offsetWidth;
+    saveToast.classList.add('is-visible');
+  }
   const doorInteraction = createDoorInteraction(player, physics, doorController);
   const pickupInteraction = createPickupInteraction(player, physics, {
+    onCharge: saveAtDock,
     onCollect() {
+      if (pickupHoldHintTimer > 0) {
+        pickupHoldHintTimer = 0;
+        pickupHoldHintHolo.hide();
+      }
       if (!batteryHudRevealed) {
         batteryHudRevealed = true;
+        if (mode === 'game') {
+          batteryRevealLock = true;
+          doorInteraction.stop();
+          doorPrompt.hidden = true;
+          pickupPrompt.hidden = true;
+        }
         batteryHolo.triggerReveal();
       }
       if (batteryCount < MAX_BATTERY_SLOTS) {
@@ -890,6 +1652,7 @@ async function startGame(mode = 'game') {
   const doorPrompt = document.querySelector('#door-prompt');
   const doorPromptTag = document.querySelector('#door-prompt-tag');
   const pickupPrompt = document.querySelector('#pickup-prompt');
+  const pickupTag = pickupPrompt.querySelector('.door-prompt__tag');
   const freeCamHud = document.querySelector('#free-cam-hud');
   const freeCamCharge = document.querySelector('#free-cam-charge');
   const freeCamChargeFill = document.querySelector('#free-cam-charge-fill');
@@ -935,11 +1698,12 @@ async function startGame(mode = 'game') {
     cameraController.exitFreeCam();
     spaceHoldTime = 0;
     escDownAt = null;
+    armPauseCooldown();
     syncFreeCamHud();
   }
 
   function onFreeCamKeyDown(event) {
-    if (dead || wakeUpActive || document.activeElement instanceof HTMLInputElement) return;
+    if (dead || gameEnded || pauseMenuOpen || wakeUpActive || batteryRevealLock || lowPowerStage === 'pause' || tutorialModalOpen || document.activeElement instanceof HTMLInputElement) return;
     if (event.code === 'Space') {
       event.preventDefault();
     }
@@ -959,9 +1723,19 @@ async function startGame(mode = 'game') {
   }
 
   function onFreeCamPointerLockChange() {
-    // 浏览器会在指针锁定时拦截 Esc 用于解锁，未必派发 keydown('Escape')。
-    if (cameraController.freeCamActive && wasPointerLocked && !input.pointerLocked && document.hasFocus()) {
-      exitFreeCamMode();
+    if (input.pointerLocked) {
+      pendingPointerLock = false;
+    } else if (wasPointerLocked && document.hasFocus()) {
+      // 浏览器会在指针锁定时拦截 Esc 用于解锁，未必派发 keydown('Escape')。
+      if (cameraController.freeCamActive) {
+        exitFreeCamMode();
+      } else if (
+        performance.now() >= pauseMenuCooldownUntil
+        && !dead && !gameEnded && !minimapExpanded && !tutorialModalOpen && !keypadOpen && !elevatorPanelOpen
+        && !pauseMenuOpen && !wakeUpActive && !batteryRevealLock && lowPowerStage !== 'pause'
+      ) {
+        openPauseMenu();
+      }
     }
     wasPointerLocked = input.pointerLocked;
   }
@@ -981,6 +1755,7 @@ async function startGame(mode = 'game') {
   let pickupHoldStartedAt = 0;
   let pickupHoldTriggered = false;
   const DOOR_HOLD_DURATION = 700;
+  const DOCK_HOLD_DURATION = 600;
   const DOOR_BUTTON_DISTANCE = 3.4;
   const PICKUP_SEARCH_DISTANCE = 4.8;
   const PICKUP_REACH_DISTANCE = 3.5;
@@ -989,6 +1764,36 @@ async function startGame(mode = 'game') {
   const DOOR_WALL_HALF_THICKNESS = 0.175;
   const promptForward = new THREE.Vector3();
   const pickupPromptPos = new THREE.Vector3();
+  const dockHoldStartRef = { at: 0, triggered: false, active: false };
+  const losRaycaster = new THREE.Raycaster();
+  const losOrigin = new THREE.Vector3();
+  const losDir = new THREE.Vector3();
+  const losTargetWorld = new THREE.Vector3();
+  function isLineOfSightClear(targetWorldPos, ignoreObjects = null) {
+    const occluders = room.occluders;
+    if (!occluders || occluders.length === 0) return true;
+    losOrigin.copy(camera.position);
+    losDir.subVectors(targetWorldPos, losOrigin);
+    const dist = losDir.length();
+    if (dist <= 0.25) return true;
+    losDir.divideScalar(dist);
+    losRaycaster.set(losOrigin, losDir);
+    losRaycaster.near = 0.05;
+    losRaycaster.far = dist - 0.18;
+    const hits = losRaycaster.intersectObjects(occluders, false);
+    for (let i = 0; i < hits.length; i += 1) {
+      const obj = hits[i].object;
+      if (!obj.visible) continue;
+      let parentHidden = false;
+      for (let p = obj.parent; p; p = p.parent) {
+        if (!p.visible) { parentHidden = true; break; }
+      }
+      if (parentHidden) continue;
+      if (ignoreObjects && ignoreObjects.has(obj)) continue;
+      return false;
+    }
+    return true;
+  }
   function findNearbyPickup(playerPosition) {
     const pickups = room.pickups ?? [];
     let best = null;
@@ -1018,6 +1823,8 @@ async function startGame(mode = 'game') {
     if (!holdingQ) {
       pickupHoldStartedAt = time;
       pickupHoldTriggered = false;
+      dockHoldStartRef.active = false;
+      dockHoldStartRef.triggered = false;
     }
     const door = dead ? null : doorController.getNearbyDoor();
     const playerPosition = physics.playerBody.translation();
@@ -1026,8 +1833,53 @@ async function startGame(mode = 'game') {
     pickupPrompt.hidden = true;
     if (doorInteraction.active || pickupInteraction.active) return;
 
+    if (!dead && canDock(room.dock, playerPosition)) {
+      losTargetWorld.copy(room.dock.position);
+      losTargetWorld.y += 1.05;
+      if (!isLineOfSightClear(losTargetWorld)) {
+        dockHoldStartRef.active = false;
+        return;
+      }
+      if (!dockHoldStartRef.active) {
+        dockHoldStartRef.active = true;
+        dockHoldStartRef.at = time;
+        dockHoldStartRef.triggered = false;
+      }
+      if (holdingQ && !dockHoldStartRef.triggered && time - dockHoldStartRef.at >= DOCK_HOLD_DURATION) {
+        dockHoldStartRef.triggered = true;
+        lastQTapTime = -Infinity;
+        pickupInteraction.startDock(room.dock);
+        cameraController.faceDock(currentPhysicsHeading);
+        return;
+      }
+      const dockProgress = holdingQ && !dockHoldStartRef.triggered
+        ? THREE.MathUtils.clamp((time - dockHoldStartRef.at) / DOCK_HOLD_DURATION, 0, 1)
+        : 0;
+      promptPosition.copy(room.dock.position);
+      promptPosition.y += 1.85;
+      promptPosition.project(camera);
+      const visible = Math.abs(promptPosition.x) < 0.88 && Math.abs(promptPosition.y) < 0.8
+        && Math.abs(promptPosition.z) <= 1;
+      pickupPrompt.hidden = false;
+      pickupTag.textContent = '长按 Q 充电';
+      pickupPrompt.setAttribute('aria-label', '长按 Q 充电');
+      pickupPrompt.style.left = visible ? ((1 + promptPosition.x) * 50) + '%' : '50%';
+      pickupPrompt.style.top = visible ? ((1 - promptPosition.y) * 50) + '%' : '70%';
+      pickupPrompt.style.setProperty('--prompt-scale', '1.2');
+      const pct = (dockProgress * 100).toFixed(1);
+      pickupPrompt.style.setProperty('--hold-progress', pct);
+      pickupPrompt.classList.toggle('door-prompt--holding', Number(pct) > 0);
+      pickupPrompt.classList.remove('door-prompt--out-of-reach');
+      return;
+    }
+    dockHoldStartRef.active = false;
     if (pickup) {
+      pickupTag.textContent = 'CELL';
+      pickupPrompt.setAttribute('aria-label', '按住 Q 拾取电池');
       pickup.object.getWorldPosition(promptPosition);
+      if (!isLineOfSightClear(promptPosition)) {
+        heldPickup = null;
+      } else {
       const distance = Math.hypot(
         promptPosition.x - playerPosition.x,
         promptPosition.z - playerPosition.z,
@@ -1063,8 +1915,19 @@ async function startGame(mode = 'game') {
         pickupPrompt.style.setProperty('--hold-progress', progressPercent);
         pickupPrompt.classList.toggle('door-prompt--holding', Number(progressPercent) > 0);
         pickupPrompt.classList.toggle('door-prompt--out-of-reach', !canCharge);
+        if (mode === 'game' && !pickupHoldHintShown && !tutorialModalOpen && !batteryRevealLock) {
+          pickupHoldHintShown = true;
+          pickupHoldHintTimer = 3.0;
+          pickupHoldHintHolo.triggerReveal();
+        }
+        if (pickupHoldHintTimer > 0) {
+          pickupHoldHint.style.left = `${screenX - 58 - 42 * proximityScale}px`;
+          pickupHoldHint.style.top = `${screenY}px`;
+          pickupHoldHint.style.visibility = '';
+        }
       } else {
         heldPickup = null;
+      }
       }
     } else {
       heldPickup = null;
@@ -1081,6 +1944,10 @@ async function startGame(mode = 'game') {
     );
     const button = door.buttons.find(({ face }) => face === buttonFace);
     button.object.getWorldPosition(promptPosition);
+    if (!isLineOfSightClear(promptPosition)) {
+      heldDoor = null;
+      return;
+    }
     const distance = Math.hypot(
       promptPosition.x - playerPosition.x,
       promptPosition.z - playerPosition.z,
@@ -1170,9 +2037,16 @@ async function startGame(mode = 'game') {
   }
 
   function onDoorPromptKeyDown(event) {
-    if (event.repeat || dead || wakeUpActive || keypadOpen || elevatorPanelOpen || cameraController.freeCamActive || document.activeElement instanceof HTMLInputElement) return;
+    if (event.repeat || dead || gameEnded || pauseMenuOpen || wakeUpActive || batteryRevealLock || lowPowerStage === 'pause' || tutorialModalOpen || keypadOpen || elevatorPanelOpen || cameraController.freeCamActive || document.activeElement instanceof HTMLInputElement) return;
     if (event.code === 'KeyE' && !doorPrompt.hidden && doorPrompt.classList.contains('door-prompt--out-of-reach')) {
       shakePrompt(doorPrompt);
+    }
+    if (pickupInteraction.docking && (event.code === 'KeyQ' || movementKeys.includes(event.code)
+      || ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code))) {
+      if (pickupInteraction.charging) saveAtDock();
+      pickupInteraction.releaseDock();
+      lastQTapTime = -Infinity;
+      return;
     }
     if (event.code === 'KeyQ') {
       const now = performance.now();
@@ -1234,6 +2108,8 @@ async function startGame(mode = 'game') {
   }
   showColliders.addEventListener('change', updateColliderVisibility);
   const shadowsEnabled = document.querySelector('#shadows-enabled');
+  const rebakeLightmapsBtn = document.querySelector('#rebake-lightmaps');
+  const lightmapStatus = document.querySelector('#lightmap-status');
   function updateShadowEnabled() {
     if (hybridShadows) {
       hybridShadows.setEnabled(shadowsEnabled.checked);
@@ -1252,10 +2128,28 @@ async function startGame(mode = 'game') {
     });
   }
   shadowsEnabled.addEventListener('change', updateShadowEnabled);
+  async function onRebakeLightmapsClick() {
+    if (!hybridShadows?.rebakeAndSave) return;
+    rebakeLightmapsBtn.disabled = true;
+    lightmapStatus.textContent = '烘焙中...';
+    try {
+      await hybridShadows.rebakeAndSave(
+        () => new Promise((r) => requestAnimationFrame(r)),
+        (done, total, label) => {
+          lightmapStatus.textContent = `烘焙中 ${done}/${total} (${label})`;
+        },
+      );
+      lightmapStatus.textContent = hybridShadows.getStatus?.() ?? '完成';
+    } finally {
+      rebakeLightmapsBtn.disabled = false;
+    }
+  }
+  rebakeLightmapsBtn.addEventListener('click', onRebakeLightmapsClick);
   const deathScreen = document.querySelector('.death-screen');
   const returnMenuButton = document.querySelector('#return-menu');
   const retryButton = document.querySelector('#retry-game');
   returnMenuButton.addEventListener('click', showMainMenu);
+  const retryCheckpoint = document.querySelector('#retry-checkpoint');
   const retryGame = () => startGame(mode);
   retryButton.addEventListener('click', retryGame);
   const keyboardStatus = document.querySelector('#keyboard-status');
@@ -1276,14 +2170,13 @@ async function startGame(mode = 'game') {
   const impactSparks = createImpactSparks(scene);
   const oilTrackSystem = createOilTrackSystem(scene, room, player);
   if (mode === 'game' && room.hybridShadowConfig) {
-    hybridShadows = createHybridShadowSystem({
+    hybridShadows = createBakedLightmapSystem({
       renderer,
       scene,
       player,
       config: room.hybridShadowConfig,
       extraHideRoots: [handRadiusCylinder, colliderDebug.group],
     });
-    hybridShadows.patchMaterials(scene);
     hybridShadows.setEnabled(shadowsEnabled.checked);
   }
   let impactCooldown = 0;
@@ -1307,8 +2200,14 @@ async function startGame(mode = 'game') {
     batteryHud.hidden = true;
     powerHud.hidden = true;
     lowPowerVignette.hidden = true;
+    minimapWrap.hidden = true;
+    minimapBackdrop.classList.remove('is-visible');
+    minimapExpanded = false;
     handRadiusCylinder.visible = false;
     colliderDebug.group.visible = false;
+    const saved = mode === 'game' && readCheckpoint();
+    retryCheckpoint.hidden = !saved;
+    if (saved) retryCheckpoint.addEventListener('click', () => startGame('game', saved), { once: true });
     deathScreen.hidden = false;
     app.classList.add('is-dead');
     retryButton.focus({ preventScroll: true });
@@ -1325,7 +2224,8 @@ async function startGame(mode = 'game') {
   function resize() {
     const width = app.clientWidth;
     const height = app.clientHeight;
-    const pixelRatio = Math.min(window.devicePixelRatio, 2);
+    // 限制最高 1.5x DPR，显著降低 2K/4K 高分屏像素填充负载并防止 GPU 驱动超时。
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(pixelRatio);
@@ -1363,17 +2263,21 @@ async function startGame(mode = 'game') {
   function renderKeypad() {
     keypadDisplay.textContent = keypadCode.padEnd(6, '-');
   }
-  function closeKeypad() {
+  function closeKeypad({ lockPointer = false } = {}) {
     if (!keypadOpen) return;
     keypadOpen = false;
     keypadModal.hidden = true;
     keypadStatus.textContent = 'ENTER PASSCODE';
     keypadStatus.classList.remove('is-error');
     keypadPanel.classList.remove('is-shake');
+    armPauseCooldown();
+    if (lockPointer) requestPointerLockSilently();
   }
   function openKeypad() {
     if (dead) return;
     keypadOpen = true;
+    pendingPointerLock = false;
+    wasPointerLocked = false;
     keypadCode = '';
     keypadStatus.textContent = 'ENTER PASSCODE';
     keypadStatus.classList.remove('is-error');
@@ -1418,7 +2322,8 @@ async function startGame(mode = 'game') {
     if (!keypadOpen) return;
     if (e.code === 'Escape') {
       e.preventDefault();
-      closeKeypad();
+      e.stopImmediatePropagation();
+      closeKeypad({ lockPointer: true });
       return;
     }
     if (/^[0-9]$/.test(e.key) || e.key === 'Backspace' || e.key === 'Enter') {
@@ -1426,9 +2331,10 @@ async function startGame(mode = 'game') {
       handleKeypadInput(e.key);
     }
   }
+  const onKeypadCloseClick = () => closeKeypad({ lockPointer: true });
   keypadModal.addEventListener('click', onKeypadClick);
-  keypadCloseBtn.addEventListener('click', closeKeypad);
-  window.addEventListener('keydown', onKeypadKeyDown);
+  keypadCloseBtn.addEventListener('click', onKeypadCloseClick);
+  window.addEventListener('keydown', onKeypadKeyDown, true);
   room.setOnOpenKeypad?.(openKeypad);
 
   // 电梯楼层选择终端（B1 ↔ F1，F2–F4 权限不足）
@@ -1442,13 +2348,16 @@ async function startGame(mode = 'game') {
   let elevatorCloseTimer = 0;
 
   function renderElevatorPanel() {
-    const { floor } = room.getElevatorState?.() ?? { floor: 'B1' };
+    const { floor, lift } = room.getElevatorState?.() ?? { floor: 'B1' };
+    document.querySelector('#elevator-title').textContent = `ELEVATOR CONTROL // LIFT ${lift ?? 'A'}`;
     elevatorCurrentBadge.textContent = `CURRENT: ${floor}`;
     for (const btn of elevatorKeys) {
       btn.classList.toggle('is-current', btn.dataset.floor === floor);
+      const locked = ['F2', 'F3', 'F4'].includes(btn.dataset.floor);
+      btn.classList.toggle('is-locked', locked);
     }
   }
-  function closeElevatorPanel() {
+  function closeElevatorPanel({ lockPointer = false } = {}) {
     if (elevatorCloseTimer) {
       clearTimeout(elevatorCloseTimer);
       elevatorCloseTimer = 0;
@@ -1459,12 +2368,16 @@ async function startGame(mode = 'game') {
     elevatorStatus.textContent = 'SELECT FLOOR';
     elevatorStatus.classList.remove('is-error', 'is-ok');
     elevatorPanel.classList.remove('is-shake');
+    armPauseCooldown();
+    if (lockPointer) requestPointerLockSilently();
   }
   function openElevatorPanel() {
     if (dead) return;
     const { busy } = room.getElevatorState?.() ?? { busy: false };
     if (busy) return;
     elevatorPanelOpen = true;
+    pendingPointerLock = false;
+    wasPointerLocked = false;
     elevatorStatus.textContent = 'SELECT FLOOR';
     elevatorStatus.classList.remove('is-error', 'is-ok');
     elevatorPanel.classList.remove('is-shake');
@@ -1487,7 +2400,7 @@ async function startGame(mode = 'game') {
       elevatorPanel.classList.add('is-shake');
       return;
     }
-    if (floor === 'OPEN' || floor === curFloor) {
+    if (floor === curFloor) {
       const res = room.openCurrentElevatorDoor?.();
       if (res === 'already-open') {
         elevatorStatus.textContent = 'DOOR ALREADY OPEN // 当前楼层门已开启';
@@ -1500,10 +2413,11 @@ async function startGame(mode = 'game') {
           : `OPENING // 正在开启 ${curFloor} 电梯门`;
         elevatorStatus.classList.remove('is-error');
         elevatorStatus.classList.add('is-ok');
+        requestPointerLockSilently();
         if (elevatorCloseTimer) clearTimeout(elevatorCloseTimer);
         elevatorCloseTimer = setTimeout(() => {
           elevatorCloseTimer = 0;
-          closeElevatorPanel();
+          closeElevatorPanel({ lockPointer: false });
         }, 350);
         return;
       }
@@ -1512,14 +2426,15 @@ async function startGame(mode = 'game') {
       return;
     }
     if (floor === 'F1' || floor === 'B1') {
-      room.requestElevatorFloor?.(floor);
+      if (!room.requestElevatorFloor?.(floor)) return;
       elevatorStatus.textContent = `CONFIRMED // 正在前往 ${floor}`;
       elevatorStatus.classList.remove('is-error');
       elevatorStatus.classList.add('is-ok');
+      requestPointerLockSilently();
       if (elevatorCloseTimer) clearTimeout(elevatorCloseTimer);
       elevatorCloseTimer = setTimeout(() => {
         elevatorCloseTimer = 0;
-        closeElevatorPanel();
+        closeElevatorPanel({ lockPointer: false });
       }, 350);
     }
   }
@@ -1531,7 +2446,8 @@ async function startGame(mode = 'game') {
     if (!elevatorPanelOpen) return;
     if (e.code === 'Escape') {
       e.preventDefault();
-      closeElevatorPanel();
+      e.stopImmediatePropagation();
+      closeElevatorPanel({ lockPointer: true });
       return;
     }
     if (e.key === '1') { e.preventDefault(); handleElevatorSelect('F1'); }
@@ -1540,20 +2456,24 @@ async function startGame(mode = 'game') {
     else if (e.key === '4') { e.preventDefault(); handleElevatorSelect('F4'); }
     else if (e.key === 'b' || e.key === 'B') { e.preventDefault(); handleElevatorSelect('B1'); }
   }
+  const onElevatorCloseClick = () => closeElevatorPanel({ lockPointer: true });
   elevatorModal.addEventListener('click', onElevatorClick);
-  elevatorCloseBtn.addEventListener('click', closeElevatorPanel);
-  window.addEventListener('keydown', onElevatorKeyDown);
+  elevatorCloseBtn.addEventListener('click', onElevatorCloseClick);
+  window.addEventListener('keydown', onElevatorKeyDown, true);
   room.setOnOpenElevator?.(openElevatorPanel);
 
   const b1FogColor = new THREE.Color(0x0b0e12);
   const f1FogColor = new THREE.Color(0xeef5fc);
 
   function teleportTo(x, y, z, elevatorFloor = null) {
-    if (dead) return;
+    if (dead || gameEnded || pauseMenuOpen) return;
     doorInteraction.stop();
     pickupInteraction.stop();
     closeKeypad();
     closeElevatorPanel();
+    closeTutorialModal();
+    batteryRevealLock = false;
+    if (lowPowerStage === 'pause') lowPowerStage = 'done';
     if (cameraController.freeCamActive) exitFreeCamMode();
     if (wakeUpActive) {
       wakeUpActive = false;
@@ -1599,6 +2519,9 @@ async function startGame(mode = 'game') {
       } else if (event.code === 'Digit4') {
         event.preventDefault();
         teleportTo(0, 14.54, -54.0, 'F1');
+      } else if (event.code === 'Digit5') {
+        event.preventDefault();
+        teleportTo(0, 0.54, -97.5);
       }
     }
   }
@@ -1612,17 +2535,73 @@ async function startGame(mode = 'game') {
   let physicsAccumulator = 0;
   let fpsSampleStart;
   let fpsFrameCount = 0;
+  let contextLost = false;
+
+  function onVisibilityChange() {
+    if (document.hidden) {
+      physicsAccumulator = 0;
+      input.resetMouseMovement();
+    } else {
+      previousTime = undefined;
+      physicsAccumulator = 0;
+      fpsSampleStart = undefined;
+      fpsFrameCount = 0;
+      input.resetMouseMovement();
+    }
+  }
+  function onContextLost(event) {
+    event.preventDefault();
+    contextLost = true;
+    renderer.setAnimationLoop(null);
+    console.warn('[WebGL] Context lost; paused render loop to protect browser responsiveness.');
+  }
+  function onContextRestored() {
+    contextLost = false;
+    previousTime = undefined;
+    physicsAccumulator = 0;
+    if (!dead && session === gameSession) {
+      renderer.setAnimationLoop(frame);
+    }
+  }
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+  renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
   // 固定步长更新物理，再同步机器人模型和相机，最后绘制。
   function frame(time) {
+    if (contextLost || document.hidden) {
+      previousTime = undefined;
+      return;
+    }
     previousTime ??= time;
-    const deltaTime = Math.min((time - previousTime) / 1000, 0.05);
+    const deltaTime = Math.max(0, Math.min((time - previousTime) / 1000, 0.05));
     previousTime = time;
+
+    if (!dead && (tutorialModalOpen || pauseMenuOpen || gameEnded || minimapExpanded)) {
+      powerHolo.update(deltaTime);
+      batteryHolo.update(deltaTime);
+      introGuideHolo.update(deltaTime);
+      pickupHoldHintHolo.update(deltaTime);
+      tutorialPanelHolo.update(deltaTime);
+      pausePanelHolo.update(deltaTime);
+      endingPanelHolo.update(deltaTime);
+      if (minimapExpanded && mode === 'game') {
+        minimap.update(player.position, displayedPlayerHeading, true);
+      }
+      if (lowPowerBigFlash > 0) {
+        lowPowerBigFlash = Math.max(0, lowPowerBigFlash - deltaTime / 0.6);
+        lowPowerBigFlashEl.style.setProperty('--big-flash-opacity', Math.pow(lowPowerBigFlash, 1.35).toFixed(4));
+      }
+      input.resetMouseMovement();
+      physicsAccumulator = 0;
+      motionBlur.render(scene, camera, 0, deltaTime);
+      return;
+    }
 
     if (!dead) {
       const typing = document.activeElement instanceof HTMLInputElement;
-      if (!cameraController.freeCamActive && !wakeUpActive) {
-        if (input.isPressed('Space') && !typing) {
+      if (!cameraController.freeCamActive && !wakeUpActive && !batteryRevealLock && lowPowerStage !== 'pause' && !tutorialModalOpen) {
+        if (input.isPressed('Space') && !typing && !pickupInteraction.docking) {
           spaceHoldTime = Math.min(FREE_CAM_HOLD_DURATION, spaceHoldTime + deltaTime);
           if (spaceHoldTime >= FREE_CAM_HOLD_DURATION) {
             enterFreeCamMode();
@@ -1659,9 +2638,9 @@ async function startGame(mode = 'game') {
       }
       power = WAKE_END_POWER;
       player.userData.setWakePose({
-        bodyLower: -0.22 * (1 - liftT),
-        bodyPitch: -0.18 * (1 - liftT),
-        armPitch: 0.35 * (1 - liftT),
+        bodyLower: -0.15 * (1 - liftT),
+        bodyPitch: -0.14 * (1 - liftT),
+        armPitch: 0.56 * (1 - liftT),
         neckPitch: -0.24 * (1 - headT),
         headPitch: -0.30 * (1 - headT),
         neckYaw,
@@ -1671,8 +2650,13 @@ async function startGame(mode = 'game') {
       if (wakeUpElapsed >= WAKE_UP_DURATION) {
         wakeUpActive = false;
         player.userData.setWakePose(null);
+        if (mode === 'game' && !introGuideShown) {
+          introGuideShown = true;
+          introGuideTimer = 5.5;
+          introGuideHolo.triggerReveal();
+        }
       }
-    } else if (!dead && !powerHudRevealed) {
+    } else if (!dead && !powerHudRevealed && !tutorialModalOpen && !batteryRevealLock) {
       playableElapsed += deltaTime;
       if (playableElapsed >= 1.0) {
         powerHudRevealed = true;
@@ -1682,14 +2666,87 @@ async function startGame(mode = 'game') {
     if (!dead) {
       powerHolo.update(deltaTime);
       batteryHolo.update(deltaTime);
+      introGuideHolo.update(deltaTime);
+      pickupHoldHintHolo.update(deltaTime);
+      tutorialPanelHolo.update(deltaTime);
+      if (introGuideTimer > 0 && !tutorialModalOpen) {
+        introGuideTimer = Math.max(0, introGuideTimer - deltaTime);
+        if (introGuideTimer <= 0.6) introControlHint.classList.add('is-fading-out');
+        if (introGuideTimer === 0) introGuideHolo.hide();
+      }
+      if (pickupHoldHintTimer > 0 && !tutorialModalOpen) {
+        pickupHoldHintTimer = Math.max(0, pickupHoldHintTimer - deltaTime);
+        if (pickupPrompt.hidden) pickupHoldHint.style.visibility = 'hidden';
+        if (pickupHoldHintTimer <= 0.45) pickupHoldHint.classList.add('is-fading-out');
+        if (pickupHoldHintTimer === 0) {
+          pickupHoldHint.style.visibility = '';
+          pickupHoldHintHolo.hide();
+        }
+      }
+      if (mode === 'game' && !lowPowerTutorialTriggered && power < 20) {
+        // Wait for forced animations (pickup, battery reveal, wake-up, docking/charging) to finish.
+        const forcedAnimActive = wakeUpActive || pickupInteraction.active || batteryRevealLock;
+        if (forcedAnimActive) {
+          lowPowerStage = 'wait-anim';
+        } else {
+          // Interrupt non-forced actions immediately (door press, keypad, elevator panel, free cam).
+          lowPowerTutorialTriggered = true;
+          doorInteraction.stop();
+          closeKeypad();
+          closeElevatorPanel();
+          if (cameraController.freeCamActive) exitFreeCamMode();
+          doorPrompt.hidden = true;
+          pickupPrompt.hidden = true;
+          physics.playerBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+          physics.playerBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+          lowPowerBigFlash = 1.0;
+          lowPowerBigFlashEl.style.setProperty('--big-flash-opacity', '1');
+          lowPowerStage = 'pause';
+          lowPowerPauseTimer = 1.0;
+        }
+      } else if (lowPowerStage === 'wait-anim'
+        && !wakeUpActive
+        && !pickupInteraction.active
+        && !batteryRevealLock) {
+        lowPowerTutorialTriggered = true;
+        doorInteraction.stop();
+        closeKeypad();
+        closeElevatorPanel();
+        if (cameraController.freeCamActive) exitFreeCamMode();
+        doorPrompt.hidden = true;
+        pickupPrompt.hidden = true;
+        physics.playerBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        physics.playerBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        lowPowerBigFlash = 1.0;
+        lowPowerBigFlashEl.style.setProperty('--big-flash-opacity', '1');
+        lowPowerStage = 'pause';
+        lowPowerPauseTimer = 1.0;
+      }
+      if (lowPowerStage === 'pause') {
+        lowPowerPauseTimer = Math.max(0, lowPowerPauseTimer - deltaTime);
+        if (lowPowerPauseTimer === 0) {
+          lowPowerStage = 'done';
+          openTutorialModal('low-power');
+        }
+      }
+      if (lowPowerBigFlash > 0) {
+        lowPowerBigFlash = Math.max(0, lowPowerBigFlash - deltaTime / 0.6);
+        lowPowerBigFlashEl.style.setProperty('--big-flash-opacity', Math.pow(lowPowerBigFlash, 1.35).toFixed(4));
+      }
     }
 
-    physicsAccumulator += deltaTime;
-    while (!dead && physicsAccumulator >= physics.fixedTimeStep) {
+    physicsAccumulator = Math.min(physicsAccumulator + deltaTime, physics.fixedTimeStep * 4);
+    let physicsSteps = 0;
+    while (!dead && physicsAccumulator >= physics.fixedTimeStep && physicsSteps < 4) {
+      physicsSteps += 1;
       previousPhysicsPosition.copy(currentPhysicsPosition);
       previousPhysicsRotation.copy(currentPhysicsRotation);
       previousPhysicsHeading = currentPhysicsHeading;
-      if (cameraController.freeCamActive || wakeUpActive || keypadOpen || elevatorPanelOpen) {
+      if (lowPowerStage === 'pause') {
+        const vel = physics.playerBody.linvel();
+        physics.playerBody.setLinvel({ x: 0, y: vel.y, z: 0 }, true);
+        physics.playerBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      } else if (cameraController.freeCamActive || wakeUpActive || batteryRevealLock || tutorialModalOpen || keypadOpen || elevatorPanelOpen) {
         const vel = physics.playerBody.linvel();
         const ang = physics.playerBody.angvel();
         const linDamp = Math.exp(-8 * physics.fixedTimeStep);
@@ -1697,7 +2754,7 @@ async function startGame(mode = 'game') {
         physics.playerBody.setLinvel({ x: vel.x * linDamp, y: vel.y, z: vel.z * linDamp }, true);
         physics.playerBody.setAngvel({ x: ang.x, y: ang.y * angDamp, z: ang.z }, true);
       } else {
-        if (pickupInteraction.active && pickupInteraction.canCancel && movementKeys.some(key => input.isPressed(key))) {
+        if (!pickupInteraction.docking && pickupInteraction.canCancel && movementKeys.some(key => input.isPressed(key))) {
           pickupInteraction.stop();
         }
         if (!pickupInteraction.active) {
@@ -1709,7 +2766,16 @@ async function startGame(mode = 'game') {
       pickupInteraction.update(physics.fixedTimeStep);
       physics.syncPlayerColliders();
       doorController.update(physics.fixedTimeStep);
-      room.stepPhysics?.(physics.fixedTimeStep);
+      const transfer = room.stepPhysics?.(physics.fixedTimeStep, physics.playerBody.translation());
+      if (transfer) {
+        const pos = physics.playerBody.translation();
+        pos.z += transfer.zOffset;
+        physics.playerBody.setTranslation(pos, true);
+        previousPhysicsPosition.z += transfer.zOffset;
+        currentPhysicsPosition.z += transfer.zOffset;
+        player.position.z += transfer.zOffset;
+        cameraController.rebaseLift(transfer.zOffset);
+      }
       physics.world.step();
       const bodyAngularVelocity = physics.playerBody.angvel();
       const bodyLinearVelocity = physics.playerBody.linvel();
@@ -1784,12 +2850,15 @@ async function startGame(mode = 'game') {
       const isMoving = (manualActive && (forwardBackHeld || turnHeld))
         || Math.hypot(lvPower.x, lvPower.z) > 0.08
         || Math.abs(avPower.y) > 0.08;
-      const drainRate = (boostRemaining > 0 || cameraController.freeCamActive || wakeUpActive)
+      const drainRate = (boostRemaining > 0 || cameraController.freeCamActive || wakeUpActive || batteryRevealLock || lowPowerStage === 'pause' || tutorialModalOpen)
         ? 0
         : (isBoosting
           ? POWER_DRAIN_BOOST
           : (isMoving ? POWER_DRAIN_MOVE : POWER_DRAIN_IDLE));
-      if (powerSurgeRemaining > 0) {
+      if (pickupInteraction.charging) {
+        power = pickupInteraction.charge(power, POWER_MAX, deltaTime);
+        if (power === POWER_MAX) saveAtDock();
+      } else if (powerSurgeRemaining > 0) {
         const gain = Math.min(powerSurgeRemaining, POWER_SURGE_RATE * deltaTime);
         power = Math.min(POWER_MAX, power + gain);
         powerSurgeRemaining -= gain;
@@ -1848,6 +2917,7 @@ async function startGame(mode = 'game') {
       interpolation,
     );
 
+    room.dock?.update(time / 1000, pickupInteraction.charging, power / POWER_MAX, time < savedUntil);
     player.userData.setBodyLower(pickupInteraction.lowering, deltaTime);
     player.userData.updateMotion(deltaTime);
     impactSparks.update(deltaTime);
@@ -1869,7 +2939,7 @@ async function startGame(mode = 'game') {
       cameraController.updateFreeCam(input, deltaTime);
       doorPrompt.hidden = true;
       pickupPrompt.hidden = true;
-    } else if (keypadOpen || elevatorPanelOpen) {
+    } else if (keypadOpen || elevatorPanelOpen || tutorialModalOpen) {
       doorPrompt.hidden = true;
       pickupPrompt.hidden = true;
     } else {
@@ -1878,8 +2948,23 @@ async function startGame(mode = 'game') {
       cameraController.updateMotion(physics.playerBody.linvel(), physics.playerBody.angvel(), deltaTime);
       cameraController.updatePosition(deltaTime);
     }
+    if (mode === 'game' && !dead && !gameEnded && !cameraController.freeCamActive
+      && player.position.z <= MACHINERY_NORTH_Z + 2.2 && Math.abs(player.position.x) <= 2.2) {
+      triggerGameEnding();
+      return;
+    }
     if (mode === 'game' && scene.fog) {
-      const f1Factor = THREE.MathUtils.smoothstep(player.position.y, 4.0, 12.5);
+      if (!dead && !gameEnded && !wakeUpActive) {
+        minimapWrap.hidden = false;
+        minimap.update(player.position, displayedPlayerHeading, minimapExpanded);
+      } else {
+        minimapWrap.hidden = true;
+      }
+      const f1Factor = f1LightBlend(player.position, room.getPortalState?.());
+      const machineryFactor = THREE.MathUtils.smoothstep(-player.position.z, 94.0, 97.5) * (1 - f1Factor);
+      const baseAmbient = THREE.MathUtils.lerp(B1_AMBIENT, MACHINERY_TUNING.hallAmbientIntensity, machineryFactor);
+      indoorAmbient.intensity = THREE.MathUtils.lerp(baseAmbient, F1_AMBIENT, f1Factor);
+      renderer.domElement.style.filter = '';
       scene.fog.color.lerpColors(b1FogColor, f1FogColor, f1Factor);
       scene.fog.near = THREE.MathUtils.lerp(14, 36, f1Factor);
       scene.fog.far = THREE.MathUtils.lerp(72, 140, f1Factor);
@@ -1889,7 +2974,7 @@ async function startGame(mode = 'game') {
     if (impactBlueFlash < 0.005) impactBlueFlash = 0;
     impactVignette.style.opacity = impactBlueFlash.toFixed(4);
     camera.updateMatrixWorld(true);
-    if (!cameraController.freeCamActive && !wakeUpActive) {
+    if (!cameraController.freeCamActive && !wakeUpActive && !batteryRevealLock && lowPowerStage !== 'pause' && !tutorialModalOpen) {
       updateDoorPrompt(time);
     } else {
       doorPrompt.hidden = true;
@@ -1928,11 +3013,13 @@ async function startGame(mode = 'game') {
       keyboardStatus.textContent = text;
     }
 
-    const cameraOffset = cameraController.yaw - displayedPlayerHeading;
-    angleStatus.textContent = `视角：水平 ${formatDegrees(cameraController.yaw)} · 俯仰 ${formatDegrees(cameraController.pitch)}　车头：${formatDegrees(displayedPlayerHeading)} · 相机相对车头：${formatDegrees(cameraOffset)}`;
-    velocityStatus.textContent = `线速度：${formatVector(physics.playerBody.linvel())} m/s`;
-    rawAngularVelocityStatus.textContent = `物理步后角速度：${formatVector(rawAngularVelocity)} rad/s`;
-    angularVelocityStatus.textContent = `角速度：${formatVector(physics.playerBody.angvel())} rad/s`;
+    if (!hud.hidden) {
+      const cameraOffset = cameraController.yaw - displayedPlayerHeading;
+      angleStatus.textContent = `视角：水平 ${formatDegrees(cameraController.yaw)} · 俯仰 ${formatDegrees(cameraController.pitch)}　车头：${formatDegrees(displayedPlayerHeading)} · 相机相对车头：${formatDegrees(cameraOffset)}`;
+      velocityStatus.textContent = `线速度：${formatVector(physics.playerBody.linvel())} m/s`;
+      rawAngularVelocityStatus.textContent = `物理步后角速度：${formatVector(rawAngularVelocity)} rad/s`;
+      angularVelocityStatus.textContent = `角速度：${formatVector(physics.playerBody.angvel())} rad/s`;
+    }
     colliderDebug.update();
     const lv = physics.playerBody.linvel();
     const av = physics.playerBody.angvel();
@@ -2014,7 +3101,15 @@ async function startGame(mode = 'game') {
       }
     }
     if (hybridShadows) {
-      await hybridShadows.bakeStaticAtlasAsync(() => new Promise((r) => requestAnimationFrame(r)), 4);
+      setLoadingStageRange(90, 95, 'LOADING / BAKING LIGHTMAPS', '', 3.5);
+      await hybridShadows.bakeStaticAtlasAsync(
+        () => new Promise((r) => requestAnimationFrame(r)),
+        (done, total) => {
+          const sub = 90 + (done / Math.max(1, total)) * 5;
+          setLoadingStageRange(sub, Math.min(95, sub + 2), 'BAKING LIGHTMAPS', `(${done}/${total})`, 2.0);
+        },
+      );
+      lightmapStatus.textContent = hybridShadows.getStatus?.() ?? '完成';
       if (session !== gameSession) {
         stopLoadingBar();
         input.dispose();
@@ -2034,7 +3129,33 @@ async function startGame(mode = 'game') {
       disposeScene(scene);
       return;
     }
-    renderer.compile(scene, camera);
+    {
+      // 按真实 WebGLProgram 变体特征去重后，分批并发 compileAsync 预热全场景着色器。
+      const { targets } = collectShaderVariantTargets(scene, {
+        shadowMapEnabled: renderer.shadowMap.enabled,
+      });
+      const result = await compileShaderTargetsInBatches({
+        renderer,
+        scene,
+        camera,
+        targets,
+        batchSize: 8,
+        onProgress: (done, total) => {
+          const sub = 95 + (done / Math.max(1, total)) * 4;
+          setLoadingStageRange(sub, Math.min(99, sub + 2), 'COMPILING SHADERS', `(${done}/${total})`, 2.0);
+        },
+        isCancelled: () => session !== gameSession,
+        yieldFrame: () => new Promise((resolve) => requestAnimationFrame(resolve)),
+      });
+      if (result.cancelled || session !== gameSession) {
+        stopLoadingBar();
+        input.dispose();
+        physics.dispose();
+        hybridShadows?.dispose();
+        disposeScene(scene);
+        return;
+      }
+    }
     await yieldFrame();
     if (session !== gameSession) {
       stopLoadingBar();
@@ -2044,6 +3165,7 @@ async function startGame(mode = 'game') {
       disposeScene(scene);
       return;
     }
+    room.warmupGpu?.(renderer);
     renderer.render(scene, camera);
     for (const [obj, prevCull] of savedCullStates) {
       obj.frustumCulled = prevCull;
@@ -2084,15 +3206,35 @@ async function startGame(mode = 'game') {
     powerPlus1.removeEventListener('click', onPowerPlus1);
     showColliders.removeEventListener('change', updateColliderVisibility);
     shadowsEnabled.removeEventListener('change', updateShadowEnabled);
+    rebakeLightmapsBtn.removeEventListener('click', onRebakeLightmapsClick);
     playerGlowEnabledInput.removeEventListener('change', updatePlayerGlow);
     playerGlowIntensityInput.removeEventListener('input', updatePlayerGlow);
     keypadModal.removeEventListener('click', onKeypadClick);
-    keypadCloseBtn.removeEventListener('click', closeKeypad);
-    window.removeEventListener('keydown', onKeypadKeyDown);
+    keypadCloseBtn.removeEventListener('click', onKeypadCloseClick);
+    window.removeEventListener('keydown', onKeypadKeyDown, true);
+    window.removeEventListener('keydown', onTutorialKeyDown, true);
+    window.removeEventListener('keydown', onMinimapKeyDown, true);
+    minimapBackdrop.removeEventListener('click', closeExpandedMinimap);
+    window.removeEventListener('keydown', onPendingPointerLockGesture);
+    window.removeEventListener('pointerdown', onPendingPointerLockGesture);
+    window.removeEventListener('keydown', onPauseKeyDown);
+    if (pauseFadeTimer) clearTimeout(pauseFadeTimer);
+    if (confirmFadeTimer) clearTimeout(confirmFadeTimer);
+    if (endingFadeTimer) clearTimeout(endingFadeTimer);
+    pauseResumeBtn.removeEventListener('click', onPauseResumeClick);
+    pauseLoadBtn.removeEventListener('click', onPauseLoadClick);
+    pauseHelpBtn.removeEventListener('click', onPauseHelpClick);
+    pauseHelpBackBtn.removeEventListener('click', showPauseMainView);
+    pauseMenuBtn.removeEventListener('click', onPauseMenuClick);
+    pauseQuitBtn.removeEventListener('click', onPauseQuitClick);
+    pauseConfirmOkBtn.removeEventListener('click', onPauseConfirmOkClick);
+    pauseConfirmCancelBtn.removeEventListener('click', closePauseConfirm);
+    endingMenuBtn.removeEventListener('click', showMainMenu);
+    endingRestartBtn.removeEventListener('click', onEndingRestartClick);
     if (elevatorCloseTimer) clearTimeout(elevatorCloseTimer);
     elevatorModal.removeEventListener('click', onElevatorClick);
-    elevatorCloseBtn.removeEventListener('click', closeElevatorPanel);
-    window.removeEventListener('keydown', onElevatorKeyDown);
+    elevatorCloseBtn.removeEventListener('click', onElevatorCloseClick);
+    window.removeEventListener('keydown', onElevatorKeyDown, true);
     window.removeEventListener('keydown', onTeleportKeyDown);
     stopLoadingBar();
     window.removeEventListener('keydown', onDebugKeyDown);
@@ -2100,6 +3242,9 @@ async function startGame(mode = 'game') {
     window.removeEventListener('keydown', onFreeCamKeyDown);
     window.removeEventListener('keyup', onFreeCamKeyUp);
     document.removeEventListener('pointerlockchange', onFreeCamPointerLockChange);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
     window.removeEventListener('resize', resize);
     returnMenuButton.removeEventListener('click', showMainMenu);
     retryButton.removeEventListener('click', retryGame);

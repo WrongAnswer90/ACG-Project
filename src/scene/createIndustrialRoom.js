@@ -1,3 +1,7 @@
+import {
+  F1_HEMISPHERE, NORTH_CABIN_Z, B1_CABIN_Z, CABIN_D, MACHINERY_NORTH_Z,
+  f1LightBlend, isInF1Airlock, isInF1Hall, isInB1NorthAirlock, isInMachineryHall, isInCabin,
+} from './f1Layout.js';
 import * as THREE from 'three';
 import {
   createRobotPbrMaterial,
@@ -8,8 +12,8 @@ import {
   sampleWorldSpaceOil,
 } from '../models/createPbrMaterial.js';
 import { createDerelictRobot, createCorpseMaterials } from '../models/createDerelictRobot.js';
-// 机械深渊大厅暂存保留，当前启用北侧吊桥解谜房间
-// import { buildMachineryHall } from './createMachineryHall.js';
+// 机械深渊大厅可调参数 & 解谜房间
+import { MACHINERY_TUNING } from './createMachineryHall.js';
 import { buildDrawbridgePuzzleRoom } from './createDrawbridgePuzzleRoom.js';
 
 export function createIndustrialRoom() {
@@ -20,7 +24,7 @@ export function createIndustrialRoom() {
   const WALL_THICK = 0.4;
   const CATWALK_Y = 3.5;
   const TRENCH_DEPTH = 0.58;
-  const bounds = { minX: -17.0, maxX: 17.0, minZ: -66.0, maxZ: HALF_D };
+  const bounds = { minX: -17.0, maxX: 17.0, minZ: MACHINERY_NORTH_Z - 0.65, maxZ: HALF_D };
 
   const group = new THREE.Group();
   group.name = 'industrial-maintenance-bay';
@@ -1645,6 +1649,9 @@ export function createIndustrialRoom() {
     helpers: {
       applyFloorWorldUV,
       addColliderBox,
+      addHull: (pos, vertices, shapeType = 'wall', friction = 1.2) => physicsShapes.push({
+        type: 'convex', position: pos, vertices: new Float32Array(vertices), shapeType, friction,
+      }),
       buildLinkedAirlockGate,
       createSocketRivetGeometry,
       buildExtrudedGrateGroup,
@@ -2060,11 +2067,11 @@ export function createIndustrialRoom() {
   // 昏暗环境补光（Room 1 压低至 0.22，B1 电梯内提亮至 0.72）
   const hemiLight = new THREE.HemisphereLight(0x4b6073, 0x332014, 0.22);
   const b1HemiSky = new THREE.Color(0x4b6073);
-  const f1HemiSky = new THREE.Color(0xf8fbff);
-  const elevHemiSky = new THREE.Color(0xc2d6ea);
+  const f1HemiSky = new THREE.Color(0xf4f8fc);
+  const elevHemiSky = new THREE.Color(0xe6f2ff);
   const b1HemiGround = new THREE.Color(0x332014);
-  const f1HemiGround = new THREE.Color(0xdbe5ef);
-  const elevHemiGround = new THREE.Color(0x606c78);
+  const f1HemiGround = new THREE.Color(0xdce2e8);
+  const elevHemiGround = new THREE.Color(0x9eb0c2);
   const tmpHemiSky = new THREE.Color();
   const tmpHemiGround = new THREE.Color();
   group.add(hemiLight);
@@ -2182,7 +2189,7 @@ export function createIndustrialRoom() {
   }
 
   const pickups = [
-    createBatteryPickup('bay-battery-near', 0.35, 2.55, 0),
+    createBatteryPickup('bay-battery-near', 0.35, -2.4, 0),
     // 第二个房间出口平台西延地板下方两个远角隐藏电池（y = -1.8，从上方看不到 Q 提示）
     createBatteryPickup('puzzle-pit-battery-nw', -11.2, -32.4, -1.8),
     createBatteryPickup('puzzle-pit-battery-sw', -11.2, -26.4, -1.8),
@@ -2254,20 +2261,28 @@ export function createIndustrialRoom() {
     const gatePulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(timeSec * 1.6));
     amberBeaconMat.emissiveIntensity = 0.5 + 0.95 * gatePulse;
 
-    puzzleRoom.update(timeSec, deltaTime, state.playerPosition, state.playerLinvel);
+    puzzleRoom.update(timeSec, deltaTime, state.playerPosition, state.playerLinvel, state.renderer);
 
-    // Room 1 压暗至 0.22；Room 2 补偿维持原总亮度（0.22 + 1.06 = 1.28）；B1 电梯内提亮至 0.72；F1 压低至 1.05
-    const room2Factor = hasPos ? THREE.MathUtils.smoothstep(-pPos.z, 11.5, 14.8) : 0;
-    const f1Factor = hasPos ? THREE.MathUtils.smoothstep(pPos.y, 4.0, 12.5) : 0;
-    const inB1ElevFactor = hasPos
-      ? THREE.MathUtils.smoothstep(-pPos.z, 37.6, 39.2) * (1 - THREE.MathUtils.smoothstep(pPos.y, 3.8, 5.2))
+    // Preserve B1 lighting. F1 uses a clean neutral fill with direct-light shadows.
+    // Baked-lightmap shaders additionally localize upper-floor fill in world space.
+    const ps = puzzleRoom.getPortalState?.() ?? null;
+    const room2Factor = hasPos ? THREE.MathUtils.smoothstep(-pPos.z, 11.5, 14.8) * (1 - THREE.MathUtils.smoothstep(-pPos.z, 82.0, 84.0)) : 0;
+    const f1Factor = hasPos ? f1LightBlend(pPos, ps) : 0;
+    const inElevSouth = hasPos
+      ? THREE.MathUtils.smoothstep(-pPos.z, 37.6, 39.0) * (1 - THREE.MathUtils.smoothstep(-pPos.z, 46.1, 47.4))
       : 0;
-    const b1Ambient = THREE.MathUtils.lerp(0.22 + 1.06 * room2Factor, 0.72, inB1ElevFactor);
-    hemiLight.intensity = THREE.MathUtils.lerp(b1Ambient, 1.05, f1Factor);
-    tmpHemiSky.copy(b1HemiSky).lerp(elevHemiSky, inB1ElevFactor);
-    tmpHemiGround.copy(b1HemiGround).lerp(elevHemiGround, inB1ElevFactor);
-    hemiLight.color.lerpColors(tmpHemiSky, f1HemiSky, f1Factor);
-    hemiLight.groundColor.lerpColors(tmpHemiGround, f1HemiGround, f1Factor);
+    const inElevNorth = hasPos
+      ? THREE.MathUtils.smoothstep(-pPos.z, 83.2, 84.0) * (1 - THREE.MathUtils.smoothstep(-pPos.z, 91.0, 92.0))
+      : 0;
+    const inElevFactor = Math.max(inElevSouth, inElevNorth);
+    const machineryFactor = hasPos ? THREE.MathUtils.smoothstep(-pPos.z, 94.0, 97.5) * (1 - f1Factor) : 0;
+    const b1HemiIntensity = THREE.MathUtils.lerp(0.22 + 1.06 * room2Factor, MACHINERY_TUNING.hallHemiIntensity, machineryFactor);
+    const nonElevAmbient = THREE.MathUtils.lerp(b1HemiIntensity, F1_HEMISPHERE, f1Factor);
+    hemiLight.intensity = THREE.MathUtils.lerp(nonElevAmbient, THREE.MathUtils.lerp(1.45, F1_HEMISPHERE, f1Factor), inElevFactor);
+    tmpHemiSky.copy(b1HemiSky).lerp(f1HemiSky, f1Factor);
+    tmpHemiGround.copy(b1HemiGround).lerp(f1HemiGround, f1Factor);
+    hemiLight.color.lerpColors(tmpHemiSky, elevHemiSky, inElevFactor * (1 - f1Factor));
+    hemiLight.groundColor.lerpColors(tmpHemiGround, elevHemiGround, inElevFactor * (1 - f1Factor));
 
     // 电压箱故障闪烁灯
     for (const item of flickeringCabinetBeacons) {
@@ -2360,7 +2375,10 @@ export function createIndustrialRoom() {
   const protectedRoomGroups = new Set([
     puzzleRoom.puzzleGroup,
     puzzleRoom.elevRoomGroup,
+    puzzleRoom.northLiftGroup,
     puzzleRoom.f1AirlockGroup,
+    puzzleRoom.b1NorthAirlockGroup,
+    puzzleRoom.machineryHallGroup,
     puzzleRoom.f1Group,
   ]);
   const lightTargetSet = new Set();
@@ -2393,9 +2411,25 @@ export function createIndustrialRoom() {
     airlock1Group,
     puzzleRoom.puzzleGroup,
     puzzleRoom.elevRoomGroup,
+    puzzleRoom.northLiftGroup,
     puzzleRoom.f1AirlockGroup,
+    puzzleRoom.b1NorthAirlockGroup,
+    puzzleRoom.machineryHallGroup,
     puzzleRoom.f1Group,
   ].filter(Boolean);
+
+  // Safety guarantee: keep all lights inside alwaysLightsGroup so portal culling never alters
+  // NUM_SPOT_LIGHTS / NUM_POINT_LIGHTS and triggers mid-game shader recompilation freezes.
+  const nestedLights = [];
+  for (const pg of portalGroups) {
+    pg.traverse((obj) => {
+      if (obj.isLight) nestedLights.push(obj);
+    });
+  }
+  for (const l of nestedLights) {
+    alwaysLightsGroup.attach(l);
+    if (l.target) alwaysLightsGroup.attach(l.target);
+  }
 
   function getAirlockOpening(linkGroupName) {
     let opening = 0;
@@ -2408,13 +2442,64 @@ export function createIndustrialRoom() {
   }
 
   function updatePortalVisibility(playerPos, freeCamActive = false) {
-    if (freeCamActive || !playerPos) {
-      for (const g of portalGroups) g.visible = true;
+    if (!playerPos) {
+      room1Group.visible = true;
+      airlock1Group.visible = true;
+      puzzleRoom.puzzleGroup.visible = true;
+      puzzleRoom.elevRoomGroup.visible = false;
+      if (puzzleRoom.f1AirlockGroup) puzzleRoom.f1AirlockGroup.visible = false;
+      puzzleRoom.northLiftGroup.visible = false;
+      if (puzzleRoom.b1NorthAirlockGroup) puzzleRoom.b1NorthAirlockGroup.visible = false;
+      if (puzzleRoom.machineryHallGroup) puzzleRoom.machineryHallGroup.visible = false;
+      puzzleRoom.f1Group.visible = false;
+      return;
+    }
+
+    if (freeCamActive) {
+      // FreeCamera receives camera.position as playerPos: show only the camera's
+      // current region and immediate neighboring regions (ignoring closed doors so
+      // flying across thresholds stays seamless without rendering all 9 zones at once).
+      const inMachinery = isInMachineryHall(playerPos) || playerPos.z < -95.8;
+      const inB1NorthAirlock = !inMachinery && (playerPos.y < 6.5 && playerPos.z < -91.2);
+      const inNorthShaft = !inMachinery && !inB1NorthAirlock && playerPos.z < -83.2;
+      const inF1 = !inMachinery && !inB1NorthAirlock && !inNorthShaft && playerPos.y > 6.5 && playerPos.z < -46.1;
+      const inF1Airlock = inF1 && (playerPos.z > -51.2 || playerPos.z < -78.6);
+      const inElev = !inMachinery && !inB1NorthAirlock && !inNorthShaft && !inF1 && playerPos.z < -37.8;
+      const inRoom2 = !inMachinery && !inB1NorthAirlock && !inNorthShaft && !inF1 && !inElev && playerPos.z < -13.2;
+      const inAirlock1 = !inMachinery && !inB1NorthAirlock && !inNorthShaft && !inF1 && !inElev && !inRoom2 && playerPos.z < -9.1;
+      const inRoom1 = !inMachinery && !inB1NorthAirlock && !inNorthShaft && !inF1 && !inElev && !inRoom2 && !inAirlock1;
+
+      const showMachinery = inMachinery || inB1NorthAirlock;
+      const showB1NorthAirlock = inMachinery || inB1NorthAirlock || (inNorthShaft && playerPos.y < 8.5);
+      const showNorthLift = inB1NorthAirlock || inNorthShaft || inF1Airlock || (inF1 && playerPos.z < -74.0);
+      const showF1Airlock = inF1 || inF1Airlock || (inNorthShaft && playerPos.y >= 5.0) || (inElev && playerPos.y >= 5.0);
+      const showF1 = inF1 || inF1Airlock || (inNorthShaft && playerPos.y >= 5.0) || (inElev && playerPos.y >= 5.0);
+      const showElev = inElev || inRoom2 || inF1Airlock || (inF1 && playerPos.z > -56.0);
+      const showRoom2 = inRoom2 || inAirlock1 || inRoom1 || inElev;
+      const showAirlock1 = inRoom1 || inAirlock1 || inRoom2;
+      const showRoom1 = inRoom1 || inAirlock1 || (inRoom2 && playerPos.z > -20.0);
+
+      room1Group.visible = showRoom1;
+      airlock1Group.visible = showAirlock1;
+      puzzleRoom.puzzleGroup.visible = showRoom2;
+      puzzleRoom.elevRoomGroup.visible = showElev;
+      if (puzzleRoom.f1AirlockGroup) puzzleRoom.f1AirlockGroup.visible = showF1Airlock;
+      puzzleRoom.northLiftGroup.visible = showNorthLift;
+      if (puzzleRoom.b1NorthAirlockGroup) puzzleRoom.b1NorthAirlockGroup.visible = showB1NorthAirlock;
+      if (puzzleRoom.machineryHallGroup) puzzleRoom.machineryHallGroup.visible = showMachinery;
+      puzzleRoom.f1Group.visible = showF1;
       return;
     }
     const northAirlockOpen = getAirlockOpening('bay-north-airlock') > 0.005;
     const ps = puzzleRoom.getPortalState?.() ?? {
       elevY: 0,
+      northY: 14,
+      northSouthOpen: 0,
+      northNorthOpen: 0,
+      northHallDoorOpen: 0,
+      northElevDoorOpen: 0,
+      b1NorthElevDoorOpen: 0,
+      b1NorthHallDoorOpen: 0,
       elevNorthOpen: 0,
       elevSouthOpen: 0,
       b1OuterDoorOpen: 0,
@@ -2426,13 +2511,21 @@ export function createIndustrialRoom() {
     const b1ElevOpen = (ps.b1ElevDoorOpen ?? 0) > 0.005;
     const f1ElevOpen = (ps.f1ElevDoorOpen ?? 0) > 0.005;
     const f1HallOpen = (ps.f1HallDoorOpen ?? 0) > 0.005;
-    const inF1 = playerPos.y > 6.5 && playerPos.z < -50.52;
-    const inF1Airlock = playerPos.y > 6.5 && !inF1 && playerPos.z < -46.20;
-    const inElev = !inF1 && !inF1Airlock && playerPos.z < -37.8;
-    const inRoom2 = !inF1 && !inF1Airlock && !inElev && playerPos.z < -13.2;
+    const northF1Open = (ps.northElevDoorOpen ?? 0) > 0.005 && (ps.northSouthOpen ?? 0) > 0.005;
+    const northF1HallOpen = (ps.northHallDoorOpen ?? 0) > 0.005;
+    const b1NorthElevOpen = (ps.b1NorthElevDoorOpen ?? 0) > 0.005;
+    const b1NorthHallOpen = (ps.b1NorthHallDoorOpen ?? 0) > 0.005;
+
+    const inMachinery = isInMachineryHall(playerPos);
+    const inB1NorthAirlock = !inMachinery && isInB1NorthAirlock(playerPos);
+    const inNorthCabin = isInCabin(playerPos, NORTH_CABIN_Z, 0.1);
+    const inF1 = playerPos.y > 6.5 && isInF1Hall(playerPos);
+    const inF1Airlock = playerPos.y > 6.5 && isInF1Airlock(playerPos);
+    const inElev = !inF1 && !inF1Airlock && !inB1NorthAirlock && !inMachinery && !inNorthCabin && playerPos.z < -37.8;
+    const inRoom2 = !inF1 && !inF1Airlock && !inB1NorthAirlock && !inMachinery && !inNorthCabin && !inElev && playerPos.z < -13.2;
     const inB1Airlock = inRoom2 && playerPos.z < -33.2;
-    const inAirlock1 = !inF1 && !inF1Airlock && !inElev && !inRoom2 && playerPos.z < -9.1;
-    const inRoom1 = !inF1 && !inF1Airlock && !inElev && !inRoom2 && !inAirlock1;
+    const inAirlock1 = !inF1 && !inF1Airlock && !inB1NorthAirlock && !inMachinery && !inNorthCabin && !inElev && !inRoom2 && playerPos.z < -9.1;
+    const inRoom1 = !inF1 && !inF1Airlock && !inB1NorthAirlock && !inMachinery && !inNorthCabin && !inElev && !inRoom2 && !inAirlock1;
 
     const showRoom1 = inRoom1 || inAirlock1 || (inRoom2 && northAirlockOpen);
     const showRoom2 = inRoom2 || inAirlock1 || (inRoom1 && northAirlockOpen)
@@ -2440,14 +2533,25 @@ export function createIndustrialRoom() {
     const showAirlock1 = showRoom1 || showRoom2;
     const showElev = inElev || inB1Airlock || (inRoom2 && b1ElevOpen)
       || inF1Airlock || (inF1 && f1HallOpen);
-    const showF1Airlock = inF1Airlock || inF1 || (inElev && ps.elevY > 8.0);
-    const showF1 = inF1 || inF1Airlock || (inElev && ps.elevY > 8.0);
+    const showF1Airlock = inF1Airlock || inF1 || (inElev && f1ElevOpen && ps.elevY > 8.0)
+      || (inNorthCabin && northF1Open && ps.northY > 8.0);
+    const showF1 = inF1 || inF1Airlock || (inElev && f1ElevOpen && ps.elevY > 8.0)
+      || (inNorthCabin && northF1Open && ps.northY > 8.0);
+    const showNorthLift = inNorthCabin || inF1Airlock || inB1NorthAirlock
+      || (inF1 && northF1HallOpen) || (inMachinery && b1NorthHallOpen);
+    const showB1NorthAirlock = inB1NorthAirlock || inMachinery
+      || (inNorthCabin && ps.northY < 6.0);
+    const showMachinery = inMachinery || inB1NorthAirlock
+      || (inNorthCabin && b1NorthElevOpen && ps.northY < 3.0);
 
     room1Group.visible = showRoom1;
     airlock1Group.visible = showAirlock1;
     puzzleRoom.puzzleGroup.visible = showRoom2;
     puzzleRoom.elevRoomGroup.visible = showElev;
     if (puzzleRoom.f1AirlockGroup) puzzleRoom.f1AirlockGroup.visible = showF1Airlock;
+    puzzleRoom.northLiftGroup.visible = showNorthLift;
+    if (puzzleRoom.b1NorthAirlockGroup) puzzleRoom.b1NorthAirlockGroup.visible = showB1NorthAirlock;
+    if (puzzleRoom.machineryHallGroup) puzzleRoom.machineryHallGroup.visible = showMachinery;
     puzzleRoom.f1Group.visible = showF1;
   }
 
@@ -2471,6 +2575,7 @@ export function createIndustrialRoom() {
         bias: 0.0004,
         normalBias: 0.025,
         sourceRadius: 0.14,
+        bakeIntensity: 58,
         roomZone: 'room1',
         label: 'dock-spot',
       },
@@ -2481,6 +2586,7 @@ export function createIndustrialRoom() {
         bias: 0.0005,
         normalBias: 0.03,
         sourceRadius: 0.14,
+        isDynamicLight: true,
         roomZone: 'room1',
         label: 'dying-spot',
       }] : []),
@@ -2501,6 +2607,7 @@ export function createIndustrialRoom() {
         bias: 0.0005,
         normalBias: 0.025,
         sourceRadius: 0.12,
+        isDynamicLight: true,
         isAirlock1Light: true,
         roomZone: 'airlock1',
         label: 'airlock-work-light',
@@ -2531,14 +2638,25 @@ export function createIndustrialRoom() {
     getDoorOpenings() {
       const ps = puzzleRoom.getPortalState?.() ?? {
         elevY: 0, elevSouthOpen: 0, elevNorthOpen: 0,
-        b1OuterDoorOpen: 0, b1ElevDoorOpen: 0, f1ElevDoorOpen: 0,
+        northY: 14, northSouthOpen: 0, northElevDoorOpen: 0,
+        b1OuterDoorOpen: 0, b1ElevDoorOpen: 0, f1ElevDoorOpen: 0, f1HallDoorOpen: 0,
       };
+      const northAtF1 = (ps.northY ?? 14) > 12.5;
       return {
         northAirlock: getAirlockOpening('bay-north-airlock'),
         exitAirlock: ps.b1OuterDoorOpen ?? 0,
         elevY: ps.elevY,
-        elevSouthOpen: Math.min(ps.b1ElevDoorOpen ?? 0, Math.min(1.94, ps.elevSouthOpen * 2.02)),
-        elevNorthOpen: Math.min(ps.f1ElevDoorOpen ?? 0, Math.min(1.94, ps.elevNorthOpen * 2.02)),
+        elevSouthCabinOpen: Math.min(1.94, (ps.elevSouthOpen ?? 0) * 2.02),
+        elevSouthLobbyOpen: ps.b1ElevDoorOpen ?? 0,
+        elevNorthCabinOpen: Math.min(1.94, (ps.elevNorthOpen ?? 0) * 2.02),
+        elevNorthLobbyOpen: ps.f1ElevDoorOpen ?? 0,
+        f1HallDoorOpen: ps.f1HallDoorOpen ?? 0,
+        northF1SlitOpen: northAtF1 ? Math.min((ps.northSouthOpen ?? 0) * 2.02, ps.northElevDoorOpen ?? 0) : 0,
+        northY: ps.northY ?? 14,
+        liftBB1CabinOpen: Math.min(1.94, (ps.northNorthOpen ?? 0) * 2.02),
+        liftBB1LobbyOpen: ps.b1NorthElevDoorOpen ?? 0,
+        liftBB1HallOpen: ps.b1NorthHallDoorOpen ?? 0,
+        liftBF1CabinOpen: Math.min(1.94, (ps.northSouthOpen ?? 0) * 2.02),
       };
     },
   };
@@ -2555,15 +2673,23 @@ export function createIndustrialRoom() {
     attachDoorController(dc) {
       puzzleRoom.attachDoorController?.(dc);
     },
+    warmupGpu(renderer) {
+      puzzleRoom.warmupGpu?.(renderer);
+    },
     setOnOpenKeypad(fn) {
       onOpenKeypadCallback = fn;
     },
     setOnOpenElevator(fn) {
       onOpenElevatorCallback = fn;
     },
-    stepPhysics(dt) {
-      puzzleRoom.stepPhysics?.(dt);
+    dock: puzzleRoom.dock,
+    capturePuzzle: puzzleRoom.capturePuzzle,
+    restorePuzzle: puzzleRoom.restorePuzzle,
+    getLiftTransferFade: puzzleRoom.getLiftTransferFade,
+    stepPhysics(dt, playerPosition) {
+      return puzzleRoom.stepPhysics?.(dt, playerPosition);
     },
+    getPortalState: puzzleRoom.getPortalState,
     getElevatorState() {
       return puzzleRoom.getElevatorState?.() ?? { floor: 'B1', busy: false };
     },

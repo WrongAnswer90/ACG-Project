@@ -4,6 +4,8 @@ export function createInput(mouseTarget = window) {
   const pressedMouseButtons = new Set();
   const mouse = { x: 0, y: 0, deltaX: 0, deltaY: 0, wheelDelta: 0 };
   let pointerLockError = '';
+  let lockInFlight = false;
+  let lastUnlockAt = 0;
 
   function onKeyDown(event) {
     pressedKeys.add(event.code);
@@ -45,24 +47,54 @@ export function createInput(mouseTarget = window) {
     pointerLockError = '鼠标锁定未成功，请再次点击画面，并检查浏览器权限。';
   }
 
-  function requestPointerLock() {
-    if (document.pointerLockElement === mouseTarget) {
+  function requestPointerLock({ silent = false } = {}) {
+    if (document.pointerLockElement === mouseTarget || lockInFlight) {
       return;
     }
-    pointerLockError = '';
     if (typeof mouseTarget.requestPointerLock !== 'function') {
-      pointerLockError = '当前浏览器不支持鼠标指针锁定。';
+      if (!silent) pointerLockError = '当前浏览器不支持鼠标指针锁定。';
       return;
     }
+    if (!silent) pointerLockError = '';
+    lockInFlight = true;
     try {
       // 必须由玩家点击触发。兼容返回 Promise 或不返回值的浏览器。
-      mouseTarget.requestPointerLock()?.catch(onPointerLockError);
+      const result = mouseTarget.requestPointerLock();
+      if (result && typeof result.then === 'function') {
+        result.then(() => {
+          lockInFlight = false;
+        }).catch(() => {
+          lockInFlight = false;
+          if (!silent && performance.now() - lastUnlockAt >= 1400) {
+            onPointerLockError();
+          }
+        });
+      } else {
+        lockInFlight = false;
+      }
     } catch {
-      onPointerLockError();
+      lockInFlight = false;
+      if (!silent && performance.now() - lastUnlockAt >= 1400) {
+        onPointerLockError();
+      }
+    }
+  }
+
+  function onMouseTargetClick() {
+    requestPointerLock({ silent: false });
+  }
+
+  function onMouseTargetMouseDown(event) {
+    if (event.button === 0) {
+      requestPointerLock({ silent: true });
     }
   }
 
   function onPointerLockChange() {
+    if (document.pointerLockElement !== mouseTarget) {
+      lastUnlockAt = performance.now();
+    }
+    lockInFlight = false;
     clearPressedState();
     pointerLockError = '';
   }
@@ -105,7 +137,8 @@ export function createInput(mouseTarget = window) {
   window.addEventListener('keyup', onKeyUp);
   document.addEventListener('mousemove', onMouseMove);
   mouseTarget.addEventListener('mouseleave', resetMouseMovement);
-  mouseTarget.addEventListener('click', requestPointerLock);
+  mouseTarget.addEventListener('click', onMouseTargetClick);
+  mouseTarget.addEventListener('mousedown', onMouseTargetMouseDown);
   mouseTarget.addEventListener('contextmenu', onContextMenu);
   mouseTarget.addEventListener('wheel', onWheel, { passive: false });
   document.addEventListener('pointerlockchange', onPointerLockChange);
@@ -118,6 +151,7 @@ export function createInput(mouseTarget = window) {
   return {
     mouse,
     resetMouseMovement,
+    requestPointerLock,
 
     get pointerLocked() {
       return document.pointerLockElement === mouseTarget;
@@ -141,7 +175,8 @@ export function createInput(mouseTarget = window) {
       window.removeEventListener('keyup', onKeyUp);
       document.removeEventListener('mousemove', onMouseMove);
       mouseTarget.removeEventListener('mouseleave', resetMouseMovement);
-      mouseTarget.removeEventListener('click', requestPointerLock);
+      mouseTarget.removeEventListener('click', onMouseTargetClick);
+      mouseTarget.removeEventListener('mousedown', onMouseTargetMouseDown);
       mouseTarget.removeEventListener('contextmenu', onContextMenu);
       mouseTarget.removeEventListener('wheel', onWheel);
       document.removeEventListener('pointerlockchange', onPointerLockChange);

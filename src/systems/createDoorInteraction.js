@@ -19,7 +19,7 @@ const BUTTON_PRESS_TIME = 0.15;
 // 按钮按下的深度，单位为米。
 const BUTTON_PRESS_DEPTH = 0.025;
 
-export function createDoorInteraction(player, physics, doorController) {
+export function createDoorInteraction(player, physics, doorController, { onComplete } = {}) {
   let action = null;
   const buttonPosition = new THREE.Vector3();
   const shoulderPosition = new THREE.Vector3();
@@ -129,7 +129,9 @@ export function createDoorInteraction(player, physics, doorController) {
   function finishIfReached() {
     if (!action) return;
     if (action.phase === 'return' && !player.userData.isButtonPressActive() && action.timer === 0) {
+      const completedDoor = action.door;
       stop();
+      onComplete?.(completedDoor);
       return;
     }
     if (action.phase !== 'press') return;
