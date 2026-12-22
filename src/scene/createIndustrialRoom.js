@@ -2529,12 +2529,12 @@ export function createIndustrialRoom() {
 
     const showRoom1 = inRoom1 || inAirlock1 || (inRoom2 && northAirlockOpen);
     const showRoom2 = inRoom2 || inAirlock1 || (inRoom1 && northAirlockOpen)
-      || (inElev && b1ElevOpen && ps.elevY < 3.0);
+      || (inElev && (b1ElevOpen || (ps.elevSouthOpen ?? 0) > 0.005) && ps.elevY < 3.0);
     const showAirlock1 = showRoom1 || showRoom2;
     const showElev = inElev || inB1Airlock || (inRoom2 && b1ElevOpen)
       || inF1Airlock || (inF1 && f1HallOpen);
-    const showF1Airlock = inF1Airlock || inF1 || (inElev && f1ElevOpen && ps.elevY > 8.0)
-      || (inNorthCabin && northF1Open && ps.northY > 8.0);
+    const showF1Airlock = inF1Airlock || inF1 || (inElev && ps.elevY > 8.0)
+      || (inNorthCabin && ps.northY > 8.0);
     const showF1 = inF1 || inF1Airlock || (inElev && f1ElevOpen && ps.elevY > 8.0)
       || (inNorthCabin && northF1Open && ps.northY > 8.0);
     const showNorthLift = inNorthCabin || inF1Airlock || inB1NorthAirlock

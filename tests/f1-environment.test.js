@@ -395,7 +395,7 @@ test('all four atrium signs clear buttresses, gallery deck, stanchions and rail 
 
 test('wall monitors have pitched glass, metal bezels and physical status lamps', () => {
   const screens = matching(f1, /^f1-(elevator-[AB]-sign|console-screen)$/);
-  assert.equal(screens.length, 26);
+  assert.equal(screens.length, 6);
   for (const screen of screens) {
     const normal = screen.getWorldDirection(new THREE.Vector3());
     assert.ok(Math.abs(normal.y + Math.sin(Math.PI / 18)) < 1e-6);
@@ -663,11 +663,11 @@ test('All F1 console screens and portal/gallery signs use distinct canvas textur
   const portalSigns = matching(f1, /^f1-level-sign$/);
   const gallerySigns = matching(f1, /^f1-level-sector-sign$/);
   const elevSigns = matching(f1, /^f1-elevator-[AB]-sign$/);
-  assert.equal(consoleScreens.length, 24);
+  assert.equal(consoleScreens.length, 4);
   assert.equal(portalSigns.length, 4);
   assert.equal(gallerySigns.length, 4);
   assert.equal(elevSigns.length, 2);
-  assert.equal(new Set(consoleScreens.map((m) => m.material.map.uuid)).size, 24, 'all 24 console screens unique');
+  assert.equal(new Set(consoleScreens.map((m) => m.material.map.uuid)).size, 4, 'all 4 console screens unique');
   assert.equal(new Set(portalSigns.map((m) => m.material.map.uuid)).size, 4, 'all 4 portal signs unique');
   assert.equal(new Set(gallerySigns.map((m) => m.material.map.uuid)).size, 4, 'all 4 gallery signs unique');
   assert.equal(new Set(elevSigns.map((m) => m.material.map.uuid)).size, 2, 'both elevator signs unique');

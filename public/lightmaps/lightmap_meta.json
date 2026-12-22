@@ -1,10 +1,10 @@
 {
   "cacheVersion": 8,
   "encoding": "linear-sqrt-rgb-32-v1",
-  "layoutHash": "fa2b78b2",
+  "layoutHash": "84e514b5",
   "atlasSize": 2048,
   "maxRange": 32,
-  "chartCount": 25828,
+  "chartCount": 24868,
   "texelsPerMeter": 5.77,
-  "bakedAt": "2026-12-21T17:56:26.719Z"
+  "bakedAt": "2026-12-21T19:11:52.163Z"
 }

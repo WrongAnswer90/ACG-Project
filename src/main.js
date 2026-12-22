@@ -1,6 +1,14 @@
 import { B1_AMBIENT, F1_AMBIENT, MACHINERY_NORTH_Z, f1LightBlend } from './scene/f1Layout.js';
 import { MACHINERY_TUNING } from './scene/createMachineryHall.js';
 import { mountMainMenuScene } from './scene/createMainMenuScene.js';
+import { createBgmPlayer } from './systems/createBgmPlayer.js';
+import { createSfxManager } from './systems/createSfxManager.js';
+import bgmUrl from './music/bgm/rusted-interval.mp3';
+import machineryAmbienceUrl from './music/ambience/machinery-hall-loop.mp3';
+import trackMotorUrl from './music/sfx/track-motor.mp3';
+import drawbridgeLiftUrl from './music/sfx/drawbridge-lift.mp3';
+import elevatorRideUrl from './music/sfx/elevator-ride.mp3';
+import overloadArcUrl from './music/sfx/overload-arc.mp3';
 import './style.css';
 import * as THREE from 'three';
 import { createInput } from './input.js';
@@ -43,6 +51,35 @@ const GAME_TITLE = 'LOW BATTERY';
 const GAME_SUBTITLE = '低电量 // SECTOR B1–F1';
 
 const app = document.querySelector('#app');
+const bgmPlayer = createBgmPlayer(bgmUrl);
+const sfxManager = createSfxManager({
+  urls: {
+    machineryAmbience: machineryAmbienceUrl,
+    trackMotor: trackMotorUrl,
+    drawbridgeLift: drawbridgeLiftUrl,
+    elevatorRide: elevatorRideUrl,
+    overloadArc: overloadArcUrl,
+  },
+});
+// 全局按钮音效代理（覆盖主菜单、暂停、设置、确认框、密码盒、电梯面板、死亡/结局页等所有非禁用按钮）
+let lastHoveredBtn = null;
+document.addEventListener('pointerover', (event) => {
+  const btn = event.target instanceof Element ? event.target.closest('button') : null;
+  if (!btn || btn.disabled || btn === lastHoveredBtn) return;
+  lastHoveredBtn = btn;
+  sfxManager.playUiHover();
+}, true);
+document.addEventListener('pointerout', (event) => {
+  if (!lastHoveredBtn) return;
+  const related = event.relatedTarget instanceof Element ? event.relatedTarget.closest('button') : null;
+  if (related !== lastHoveredBtn) lastHoveredBtn = null;
+}, true);
+document.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  const btn = event.target instanceof Element ? event.target.closest('button') : null;
+  if (!btn || btn.disabled) return;
+  sfxManager.playUiClick();
+}, true);
 let disposeGame;
 let disposeMenuEffects;
 let gameSession = 0;
@@ -52,6 +89,9 @@ function showMainMenu() {
   disposeMenuEffects = null;
   disposeGame?.();
   app.classList.remove('is-dead');
+  sfxManager.stopAll();
+  sfxManager.setPaused(false);
+  bgmPlayer.ensurePlaying();
   const checkpoint = readCheckpoint();
   app.innerHTML = `
     <main class="start-menu">
@@ -72,6 +112,7 @@ function showMainMenu() {
         <nav class="menu-actions" aria-label="主菜单操作">
           <button id="start-game" class="pause-btn pause-btn--primary" type="button">开始游戏</button>
           ${checkpoint ? '<button id="continue-game" class="pause-btn" type="button">继续存档</button>' : ''}
+          <button id="menu-settings-btn" class="pause-btn" type="button">设置</button>
           <button id="menu-help-btn" class="pause-btn" type="button">玩法说明</button>
           <button id="menu-quit-btn" class="pause-btn pause-btn--danger" type="button">退出游戏</button>
         </nav>
@@ -80,6 +121,43 @@ function showMainMenu() {
         <button id="test-game-1" class="menu-dev-btn" type="button">测试模式1</button>
         <button id="test-game-2" class="menu-dev-btn" type="button">测试模式2</button>
       </div>
+      <section id="menu-settings-modal" class="tutorial-modal pause-modal" role="dialog" aria-modal="true" aria-label="系统设置" hidden>
+        <div class="tutorial-panel">
+          <div class="tutorial-panel__bg" aria-hidden="true"></div>
+          <svg class="tutorial-panel__svg" viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">
+            <polygon class="tutorial-panel__outline" points="24,20 340,20 394,74 936,74 976,114 976,576 600,576 546,522 64,522 24,482" />
+            <polygon class="tutorial-panel__inner-line" points="38,34 334,34 388,88 930,88 962,120 962,562 606,562 552,508 70,508 38,476" />
+            <polyline class="tutorial-panel__accent" points="24,88 24,20 112,20" />
+            <polyline class="tutorial-panel__accent" points="892,576 976,576 976,496" />
+          </svg>
+          <div class="tutorial-panel__tab-badge">SYSTEM SETTINGS</div>
+          <div class="pause-panel__content">
+            <h2 class="tutorial-panel__title">系统设置</h2>
+            <div class="tutorial-panel__divider" aria-hidden="true"></div>
+            <div class="settings-list">
+              <div class="settings-row">
+                <span class="settings-label">背景音乐音量</span>
+                <div class="settings-controls">
+                  <input id="menu-bgm-slider" class="settings-slider" type="range" min="0" max="100" step="1" aria-label="背景音乐音量" />
+                  <span id="menu-bgm-value" class="settings-value">20%</span>
+                  <button id="menu-bgm-mute" class="settings-mute-btn" type="button">静音</button>
+                </div>
+              </div>
+              <div class="settings-row">
+                <span class="settings-label">游戏音效音量</span>
+                <div class="settings-controls">
+                  <input id="menu-sfx-slider" class="settings-slider" type="range" min="0" max="100" step="1" aria-label="游戏音效音量" />
+                  <span id="menu-sfx-value" class="settings-value">70%</span>
+                  <button id="menu-sfx-mute" class="settings-mute-btn" type="button">静音</button>
+                </div>
+              </div>
+            </div>
+            <div class="pause-help-actions">
+              <button id="menu-settings-close" class="pause-btn" type="button">返回主菜单</button>
+            </div>
+          </div>
+        </div>
+      </section>
       <section id="menu-help-modal" class="tutorial-modal pause-modal" role="dialog" aria-modal="true" aria-label="玩法说明" hidden>
         <div class="tutorial-panel">
           <div class="tutorial-panel__bg" aria-hidden="true"></div>
@@ -116,17 +194,63 @@ function showMainMenu() {
   if (menuCanvas) disposeMenuEffects = mountMainMenuScene(menuCanvas);
 
   const helpModal = document.querySelector('#menu-help-modal');
-  const openHelp = () => {
-    helpModal.hidden = false;
-    void helpModal.offsetWidth;
-    requestAnimationFrame(() => helpModal.classList.add('is-visible'));
+  const settingsModal = document.querySelector('#menu-settings-modal');
+  const menuBgmSlider = document.querySelector('#menu-bgm-slider');
+  const menuBgmValue = document.querySelector('#menu-bgm-value');
+  const menuBgmMute = document.querySelector('#menu-bgm-mute');
+  const menuSfxSlider = document.querySelector('#menu-sfx-slider');
+  const menuSfxValue = document.querySelector('#menu-sfx-value');
+  const menuSfxMute = document.querySelector('#menu-sfx-mute');
+  const syncMenuAudio = () => {
+    const pct = Math.round(bgmPlayer.getVolume() * 100);
+    menuBgmSlider.value = String(pct);
+    menuBgmValue.textContent = `${pct}%`;
+    menuBgmMute.textContent = pct === 0 ? '取消静音' : '静音';
+    menuBgmMute.classList.toggle('is-muted', pct === 0);
+
+    const sfxPct = Math.round(sfxManager.getVolume() * 100);
+    menuSfxSlider.value = String(sfxPct);
+    menuSfxValue.textContent = `${sfxPct}%`;
+    menuSfxMute.textContent = sfxPct === 0 ? '取消静音' : '静音';
+    menuSfxMute.classList.toggle('is-muted', sfxPct === 0);
   };
-  const closeHelp = () => {
-    helpModal.classList.remove('is-visible');
-    setTimeout(() => { if (!helpModal.classList.contains('is-visible')) helpModal.hidden = true; }, 320);
+  syncMenuAudio();
+  menuBgmSlider.addEventListener('input', () => {
+    bgmPlayer.setVolume(Number(menuBgmSlider.value) / 100);
+    syncMenuAudio();
+  });
+  menuBgmMute.addEventListener('click', () => {
+    bgmPlayer.toggleMute();
+    syncMenuAudio();
+  });
+  menuSfxSlider.addEventListener('input', () => {
+    sfxManager.setVolume(Number(menuSfxSlider.value) / 100);
+    syncMenuAudio();
+  });
+  menuSfxMute.addEventListener('click', () => {
+    sfxManager.toggleMute();
+    syncMenuAudio();
+  });
+  const openOverlay = (el) => {
+    el.hidden = false;
+    void el.offsetWidth;
+    sfxManager.playHoloReveal(0.34);
+    requestAnimationFrame(() => el.classList.add('is-visible'));
   };
+  const closeOverlay = (el) => {
+    el.classList.remove('is-visible');
+    setTimeout(() => { if (!el.classList.contains('is-visible')) el.hidden = true; }, 320);
+  };
+  const openHelp = () => openOverlay(helpModal);
+  const closeHelp = () => closeOverlay(helpModal);
+  const openSettings = () => { syncMenuAudio(); openOverlay(settingsModal); };
+  const closeSettings = () => closeOverlay(settingsModal);
   const onMenuEsc = (e) => {
-    if (e.code === 'Escape' && !helpModal.hidden) {
+    if (e.code !== 'Escape') return;
+    if (!settingsModal.hidden) {
+      e.preventDefault();
+      closeSettings();
+    } else if (!helpModal.hidden) {
       e.preventDefault();
       closeHelp();
     }
@@ -168,10 +292,13 @@ function showMainMenu() {
   document.querySelector('#test-game-2').addEventListener('click', () => launchWithFade(() => startGame('test2')));
   document.querySelector('#continue-game')?.addEventListener('click', () => launchWithFade(() => startGame('game', checkpoint)));
   document.querySelector('#start-game').addEventListener('click', () => launchWithFade(() => startGame('game')));
+  document.querySelector('#menu-settings-btn').addEventListener('click', openSettings);
+  document.querySelector('#menu-settings-close').addEventListener('click', closeSettings);
   document.querySelector('#menu-help-btn').addEventListener('click', openHelp);
   document.querySelector('#menu-help-close').addEventListener('click', closeHelp);
   document.querySelector('#menu-quit-btn').addEventListener('click', () => {
     cleanupMenu();
+    bgmPlayer.pause();
     try { window.close(); } catch { /* ignore */ }
     showShutdownScreen();
   });
@@ -181,6 +308,9 @@ function showShutdownScreen() {
   disposeMenuEffects?.();
   disposeMenuEffects = null;
   disposeGame?.();
+  sfxManager.stopAll();
+  sfxManager.setPaused(false);
+  bgmPlayer.pause();
   app.classList.remove('is-dead');
   app.innerHTML = `
     <main class="shutdown-screen">
@@ -219,6 +349,7 @@ function disposeScene(scene) {
 
 async function startGame(mode = 'game', checkpoint = null) {
   disposeGame?.();
+  bgmPlayer.ensurePlaying();
   const session = ++gameSession;
   app.classList.remove('is-dead');
   app.innerHTML = `
@@ -409,9 +540,35 @@ async function startGame(mode = 'game', checkpoint = null) {
             <div class="pause-actions">
               <button id="pause-resume-btn" class="pause-btn pause-btn--primary" type="button">继续游戏</button>
               <button id="pause-load-btn" class="pause-btn" type="button">读取存档</button>
+              <button id="pause-settings-btn" class="pause-btn" type="button">设置</button>
               <button id="pause-help-btn" class="pause-btn" type="button">玩法说明</button>
               <button id="pause-menu-btn" class="pause-btn" type="button">返回主菜单</button>
-              <button id="pause-quit-btn" class="pause-btn pause-btn--danger" type="button">退出游戏</button>
+              <button id="pause-quit-btn" class="pause-btn pause-btn--danger pause-btn--wide" type="button">退出游戏</button>
+            </div>
+          </div>
+          <div id="pause-settings-view" hidden>
+            <h2 class="tutorial-panel__title">系统设置</h2>
+            <div class="tutorial-panel__divider" aria-hidden="true"></div>
+            <div class="settings-list">
+              <div class="settings-row">
+                <span class="settings-label">背景音乐音量</span>
+                <div class="settings-controls">
+                  <input id="pause-bgm-slider" class="settings-slider" type="range" min="0" max="100" step="1" aria-label="背景音乐音量" />
+                  <span id="pause-bgm-value" class="settings-value">20%</span>
+                  <button id="pause-bgm-mute" class="settings-mute-btn" type="button">静音</button>
+                </div>
+              </div>
+              <div class="settings-row">
+                <span class="settings-label">游戏音效音量</span>
+                <div class="settings-controls">
+                  <input id="pause-sfx-slider" class="settings-slider" type="range" min="0" max="100" step="1" aria-label="游戏音效音量" />
+                  <span id="pause-sfx-value" class="settings-value">70%</span>
+                  <button id="pause-sfx-mute" class="settings-mute-btn" type="button">静音</button>
+                </div>
+              </div>
+            </div>
+            <div class="pause-help-actions">
+              <button id="pause-settings-back-btn" class="pause-btn" type="button">返回暂停菜单</button>
             </div>
           </div>
           <div id="pause-help-view" hidden>
@@ -1032,6 +1189,7 @@ async function startGame(mode = 'game', checkpoint = null) {
         el.style.opacity = '0';
         el.style.transform = '';
         syncBounds();
+        sfxManager.playHoloReveal(Math.min(0.65, Math.max(0.28, revealDuration * 0.55)));
       },
       hide() {
         state = 'hidden';
@@ -1119,9 +1277,18 @@ async function startGame(mode = 'game', checkpoint = null) {
   const pauseModal = document.querySelector('#pause-modal');
   const pausePanel = document.querySelector('#pause-panel');
   const pauseMainView = document.querySelector('#pause-main-view');
+  const pauseSettingsView = document.querySelector('#pause-settings-view');
   const pauseHelpView = document.querySelector('#pause-help-view');
   const pauseResumeBtn = document.querySelector('#pause-resume-btn');
   const pauseLoadBtn = document.querySelector('#pause-load-btn');
+  const pauseSettingsBtn = document.querySelector('#pause-settings-btn');
+  const pauseSettingsBackBtn = document.querySelector('#pause-settings-back-btn');
+  const pauseBgmSlider = document.querySelector('#pause-bgm-slider');
+  const pauseBgmValue = document.querySelector('#pause-bgm-value');
+  const pauseBgmMute = document.querySelector('#pause-bgm-mute');
+  const pauseSfxSlider = document.querySelector('#pause-sfx-slider');
+  const pauseSfxValue = document.querySelector('#pause-sfx-value');
+  const pauseSfxMute = document.querySelector('#pause-sfx-mute');
   const pauseHelpBtn = document.querySelector('#pause-help-btn');
   const pauseHelpBackBtn = document.querySelector('#pause-help-back-btn');
   const pauseMenuBtn = document.querySelector('#pause-menu-btn');
@@ -1153,6 +1320,7 @@ async function startGame(mode = 'game', checkpoint = null) {
   let tutorialModalOpen = false;
   let pauseMenuOpen = false;
   let pauseHelpOpen = false;
+  let pauseSettingsOpen = false;
   let pendingPauseAction = null;
   let gameEnded = false;
   let pauseFadeTimer = null;
@@ -1356,10 +1524,26 @@ async function startGame(mode = 'game', checkpoint = null) {
     }, 300);
   }
 
+  function syncPauseAudio() {
+    const pct = Math.round(bgmPlayer.getVolume() * 100);
+    pauseBgmSlider.value = String(pct);
+    pauseBgmValue.textContent = `${pct}%`;
+    pauseBgmMute.textContent = pct === 0 ? '取消静音' : '静音';
+    pauseBgmMute.classList.toggle('is-muted', pct === 0);
+
+    const sfxPct = Math.round(sfxManager.getVolume() * 100);
+    pauseSfxSlider.value = String(sfxPct);
+    pauseSfxValue.textContent = `${sfxPct}%`;
+    pauseSfxMute.textContent = sfxPct === 0 ? '取消静音' : '静音';
+    pauseSfxMute.classList.toggle('is-muted', sfxPct === 0);
+  }
+
   function showPauseMainView() {
     pauseHelpOpen = false;
+    pauseSettingsOpen = false;
     closePauseConfirm();
     pauseMainView.hidden = false;
+    pauseSettingsView.hidden = true;
     pauseHelpView.hidden = true;
     const saved = readCheckpoint();
     pauseLoadBtn.disabled = !saved;
@@ -1410,6 +1594,7 @@ async function startGame(mode = 'game', checkpoint = null) {
     if (!pauseMenuOpen) return;
     pauseMenuOpen = false;
     pauseHelpOpen = false;
+    pauseSettingsOpen = false;
     closePauseConfirm();
     pauseModal.classList.remove('is-visible');
     pausePanelHolo.hide();
@@ -1439,6 +1624,8 @@ async function startGame(mode = 'game', checkpoint = null) {
       endingFadeTimer = null;
     }
     freezeSimulationForOverlay();
+    sfxManager.stopAll();
+    sfxManager.setPaused(false);
     gameEnded = true;
     pendingPointerLock = false;
     wasPointerLocked = false;
@@ -1460,7 +1647,7 @@ async function startGame(mode = 'game', checkpoint = null) {
     if (pauseMenuOpen) {
       event.preventDefault();
       if (pendingPauseAction) closePauseConfirm();
-      else if (pauseHelpOpen) showPauseMainView();
+      else if (pauseHelpOpen || pauseSettingsOpen) showPauseMainView();
       else closePauseMenu({ lockPointer: true });
       return;
     }
@@ -1477,10 +1664,37 @@ async function startGame(mode = 'game', checkpoint = null) {
       if (cp) startGame('game', cp);
     });
   };
+  const onPauseSettingsClick = () => {
+    pauseSettingsOpen = true;
+    pauseHelpOpen = false;
+    closePauseConfirm();
+    syncPauseAudio();
+    pauseMainView.hidden = true;
+    pauseHelpView.hidden = true;
+    pauseSettingsView.hidden = false;
+  };
+  const onPauseBgmInput = () => {
+    bgmPlayer.setVolume(Number(pauseBgmSlider.value) / 100);
+    syncPauseAudio();
+  };
+  const onPauseBgmMuteClick = () => {
+    bgmPlayer.toggleMute();
+    syncPauseAudio();
+  };
+  const onPauseSfxInput = () => {
+    sfxManager.setVolume(Number(pauseSfxSlider.value) / 100);
+    syncPauseAudio();
+  };
+  const onPauseSfxMuteClick = () => {
+    sfxManager.toggleMute();
+    syncPauseAudio();
+  };
   const onPauseHelpClick = () => {
     pauseHelpOpen = true;
+    pauseSettingsOpen = false;
     closePauseConfirm();
     pauseMainView.hidden = true;
+    pauseSettingsView.hidden = true;
     pauseHelpView.hidden = false;
   };
   const onPauseMenuClick = () => openPauseConfirm('返回主菜单', showMainMenu);
@@ -1498,6 +1712,12 @@ async function startGame(mode = 'game', checkpoint = null) {
   window.addEventListener('keydown', onPauseKeyDown);
   pauseResumeBtn.addEventListener('click', onPauseResumeClick);
   pauseLoadBtn.addEventListener('click', onPauseLoadClick);
+  pauseSettingsBtn.addEventListener('click', onPauseSettingsClick);
+  pauseSettingsBackBtn.addEventListener('click', showPauseMainView);
+  pauseBgmSlider.addEventListener('input', onPauseBgmInput);
+  pauseBgmMute.addEventListener('click', onPauseBgmMuteClick);
+  pauseSfxSlider.addEventListener('input', onPauseSfxInput);
+  pauseSfxMute.addEventListener('click', onPauseSfxMuteClick);
   pauseHelpBtn.addEventListener('click', onPauseHelpClick);
   pauseHelpBackBtn.addEventListener('click', showPauseMainView);
   pauseMenuBtn.addEventListener('click', onPauseMenuClick);
@@ -2017,6 +2237,7 @@ async function startGame(mode = 'game', checkpoint = null) {
       void batteryHud.offsetWidth;
       batteryHud.classList.add('is-overload-warn');
       batteryOverloadToast.classList.add('is-visible');
+      sfxManager.playOverloadArc(1.0);
       return;
     }
     batteryCount -= 1;
@@ -2032,6 +2253,7 @@ async function startGame(mode = 'game', checkpoint = null) {
     dischargeFxTimer = 0.75;
     batteryArcFx.trigger(0.75);
     powerArcFx.trigger(0.75);
+    sfxManager.playOverloadArc(0.85);
     batteryHud.classList.add('is-discharging');
     playerController.setSpeedMultiplier(1.5);
   }
@@ -2188,6 +2410,8 @@ async function startGame(mode = 'game', checkpoint = null) {
       return;
     }
     dead = true;
+    sfxManager.stopAll();
+    sfxManager.setPaused(false);
     doorInteraction.stop();
     pickupInteraction.stop();
     exitFreeCamMode();
@@ -2539,9 +2763,13 @@ async function startGame(mode = 'game', checkpoint = null) {
 
   function onVisibilityChange() {
     if (document.hidden) {
+      sfxManager.setHidden(true);
+      sfxManager.setPaused(true);
       physicsAccumulator = 0;
       input.resetMouseMovement();
     } else {
+      sfxManager.setHidden(false);
+      sfxManager.setPaused(pauseMenuOpen || tutorialModalOpen || minimapExpanded);
       previousTime = undefined;
       physicsAccumulator = 0;
       fpsSampleStart = undefined;
@@ -2578,6 +2806,7 @@ async function startGame(mode = 'game', checkpoint = null) {
     previousTime = time;
 
     if (!dead && (tutorialModalOpen || pauseMenuOpen || gameEnded || minimapExpanded)) {
+      sfxManager.setPaused(true);
       powerHolo.update(deltaTime);
       batteryHolo.update(deltaTime);
       introGuideHolo.update(deltaTime);
@@ -2597,6 +2826,7 @@ async function startGame(mode = 'game', checkpoint = null) {
       motionBlur.render(scene, camera, 0, deltaTime);
       return;
     }
+    sfxManager.setPaused(false);
 
     if (!dead) {
       const typing = document.activeElement instanceof HTMLInputElement;
@@ -2701,6 +2931,7 @@ async function startGame(mode = 'game', checkpoint = null) {
           physics.playerBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
           lowPowerBigFlash = 1.0;
           lowPowerBigFlashEl.style.setProperty('--big-flash-opacity', '1');
+          sfxManager.playOverloadArc(0.95);
           lowPowerStage = 'pause';
           lowPowerPauseTimer = 1.0;
         }
@@ -2719,6 +2950,7 @@ async function startGame(mode = 'game', checkpoint = null) {
         physics.playerBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
         lowPowerBigFlash = 1.0;
         lowPowerBigFlashEl.style.setProperty('--big-flash-opacity', '1');
+        sfxManager.playOverloadArc(0.95);
         lowPowerStage = 'pause';
         lowPowerPauseTimer = 1.0;
       }
@@ -2850,6 +3082,11 @@ async function startGame(mode = 'game', checkpoint = null) {
       const isMoving = (manualActive && (forwardBackHeld || turnHeld))
         || Math.hypot(lvPower.x, lvPower.z) > 0.08
         || Math.abs(avPower.y) > 0.08;
+      const speedNorm = Math.hypot(lvPower.x, lvPower.z) / 4.2 + Math.abs(avPower.y) / 3.0;
+      sfxManager.setTrackMotor(
+        !wakeUpActive && !cameraController.freeCamActive && !batteryRevealLock && lowPowerStage !== 'pause' && isMoving,
+        speedNorm,
+      );
       const drainRate = (boostRemaining > 0 || cameraController.freeCamActive || wakeUpActive || batteryRevealLock || lowPowerStage === 'pause' || tutorialModalOpen)
         ? 0
         : (isBoosting
@@ -2934,6 +3171,9 @@ async function startGame(mode = 'game', checkpoint = null) {
       playerActive: pickupInteraction.active || doorInteraction.active,
       renderer,
     });
+    const framePortalState = room.getPortalState?.();
+    sfxManager.setDrawbridgeMoving(!dead && Boolean(framePortalState?.drawbridgeMoving));
+    sfxManager.setElevatorMoving(!dead && Boolean(framePortalState?.elevatorMoving));
 
     if (cameraController.freeCamActive) {
       cameraController.updateFreeCam(input, deltaTime);
@@ -2960,8 +3200,9 @@ async function startGame(mode = 'game', checkpoint = null) {
       } else {
         minimapWrap.hidden = true;
       }
-      const f1Factor = f1LightBlend(player.position, room.getPortalState?.());
+      const f1Factor = f1LightBlend(player.position, framePortalState);
       const machineryFactor = THREE.MathUtils.smoothstep(-player.position.z, 94.0, 97.5) * (1 - f1Factor);
+      sfxManager.setMachineryAmbience(!dead && mode === 'game' ? machineryFactor : 0);
       const baseAmbient = THREE.MathUtils.lerp(B1_AMBIENT, MACHINERY_TUNING.hallAmbientIntensity, machineryFactor);
       indoorAmbient.intensity = THREE.MathUtils.lerp(baseAmbient, F1_AMBIENT, f1Factor);
       renderer.domElement.style.filter = '';
@@ -2969,6 +3210,8 @@ async function startGame(mode = 'game', checkpoint = null) {
       scene.fog.near = THREE.MathUtils.lerp(14, 36, f1Factor);
       scene.fog.far = THREE.MathUtils.lerp(72, 140, f1Factor);
       scene.background.lerpColors(b1FogColor, f1FogColor, f1Factor);
+    } else {
+      sfxManager.setMachineryAmbience(0);
     }
     impactBlueFlash *= Math.exp(-5.5 * deltaTime);
     if (impactBlueFlash < 0.005) impactBlueFlash = 0;
@@ -3194,6 +3437,8 @@ async function startGame(mode = 'game', checkpoint = null) {
   disposeGame = () => {
     disposeGame = undefined;
     gameSession += 1;
+    sfxManager.stopAll();
+    sfxManager.setPaused(false);
     renderer.setAnimationLoop(null);
     input.dispose();
     physics.dispose();
@@ -3223,6 +3468,12 @@ async function startGame(mode = 'game', checkpoint = null) {
     if (endingFadeTimer) clearTimeout(endingFadeTimer);
     pauseResumeBtn.removeEventListener('click', onPauseResumeClick);
     pauseLoadBtn.removeEventListener('click', onPauseLoadClick);
+    pauseSettingsBtn.removeEventListener('click', onPauseSettingsClick);
+    pauseSettingsBackBtn.removeEventListener('click', showPauseMainView);
+    pauseBgmSlider.removeEventListener('input', onPauseBgmInput);
+    pauseBgmMute.removeEventListener('click', onPauseBgmMuteClick);
+    pauseSfxSlider.removeEventListener('input', onPauseSfxInput);
+    pauseSfxMute.removeEventListener('click', onPauseSfxMuteClick);
     pauseHelpBtn.removeEventListener('click', onPauseHelpClick);
     pauseHelpBackBtn.removeEventListener('click', showPauseMainView);
     pauseMenuBtn.removeEventListener('click', onPauseMenuClick);

@@ -13,11 +13,16 @@ export function createTelemetry(title, label, wide = false, options = {}) {
     seed = 0,
   } = options;
   const panel = document.createElement('canvas');
-  panel.width = 1024;
-  panel.height = wide ? 208 : 400;
+  const logicalH = wide ? 208 : 400;
+  panel.width = 512;
+  panel.height = logicalH / 2;
   const c = panel.getContext('2d');
+  c.setTransform(0.5, 0, 0, 0.5, 0, 0);
   const map = new THREE.CanvasTexture(panel);
   map.colorSpace = THREE.SRGBColorSpace;
+  map.generateMipmaps = false;
+  map.minFilter = THREE.LinearFilter;
+  map.magFilter = THREE.LinearFilter;
   map.anisotropy = 4;
   const glass = new THREE.MeshStandardMaterial({
     map, color: 0x555e67, metalness: 0.12, roughness: 0.12,
@@ -28,7 +33,7 @@ export function createTelemetry(title, label, wide = false, options = {}) {
     const key = [text, status, progress, tick].join('/');
     if (key === previous) return;
     previous = key;
-    const h = panel.height;
+    const h = logicalH;
     c.fillStyle = bg;
     c.fillRect(0, 0, 1024, h);
     c.fillStyle = gridColor;

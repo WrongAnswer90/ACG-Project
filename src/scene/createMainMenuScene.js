@@ -257,7 +257,7 @@ export function mountMainMenuScene(canvas) {
   overheadSpot.position.set(-1.95, 4.35, -1.05);
   overheadSpot.target.position.set(0.45, 0.0, -0.05);
   overheadSpot.castShadow = true;
-  overheadSpot.shadow.mapSize.set(1024, 1024);
+  overheadSpot.shadow.mapSize.set(2048, 2048);
   overheadSpot.shadow.camera.near = 0.8;
   overheadSpot.shadow.camera.far = 13.5;
   overheadSpot.shadow.bias = -0.0004;
@@ -323,7 +323,7 @@ export function mountMainMenuScene(canvas) {
   const dockRedLight = new THREE.PointLight(0xff3814, 7.5, 6.8, 1.75);
   dockRedLight.position.set(0.06, 1.38, 0.88);
   dockRedLight.castShadow = true;
-  dockRedLight.shadow.mapSize.set(512, 512);
+  dockRedLight.shadow.mapSize.set(2048, 2048);
   dockRedLight.shadow.bias = -0.0005;
   dockGroup.add(dockRedLight);
 

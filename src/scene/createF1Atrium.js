@@ -160,32 +160,12 @@ export function createF1Atrium({
     ],
   };
   const consoleSpecs = [
-    // West wall (-1), 4 bays x 3 monitors = 12 unique displays
-    ['THERMAL 21.4°C', 'HVAC // ZONE A', 'wave', '#64e8ff', 0.58],
-    ['HUMIDITY 41%', 'AIR // RETURN', 'gauge', '#62f2c8', 0.41],
-    ['FILTER 96.4%', 'SCRUBBER // W1', 'bars', '#75ede7', 0.96],
-    ['O2  20.9%', 'ATMOS // WEST', 'gauge', '#80d8ff', 0.92],
-    ['CO2  412 ppm', 'SENSOR // W2', 'wave', '#9ae6b4', 0.34],
-    ['PRESS 101.3 kPa', 'SEAL // AIRLOCK', 'grid', '#75ede7', 0.85],
-    ['FLOW  92%', 'PURIFIER // A', 'bars', '#62f2c8', 0.92],
-    ['VALVE OPEN', 'DUCT // MAIN-W', 'grid', '#ffd166', 0.72],
-    ['TEMP  22.1°C', 'COOLANT // LOOP', 'wave', '#64e8ff', 0.61],
+    // West wall (-1), 2 large monitors (bay 1 & bay 2)
+    ['THERMAL 21.4°C', 'HVAC // WEST WING', 'wave', '#64e8ff', 0.58],
     ['LIFT-B ABYSS', 'SHAFT // NORTH', 'grid', '#ffb86c', 0.68],
-    ['LOCK ARMED', 'AIRLOCK // N1', 'gauge', '#ff9f7f', 0.88],
-    ['CABIN  F1', 'STATUS // B-CAR', 'wave', '#75ede7', 1.0],
-    // East wall (+1), 4 bays x 3 monitors = 12 unique displays
-    ['LOAD 142.8 kW', 'POWER // BUS-E', 'bars', '#ffd166', 0.71],
-    ['FREQ  50.0 Hz', 'GRID // SYNC', 'wave', '#62f2c8', 0.98],
-    ['BUS  400 V', 'PHASE // THREE', 'gauge', '#80d8ff', 0.82],
-    ['DOCK-01 READY', 'CHARGE // BAY', 'grid', '#75ede7', 0.90],
-    ['CHARGE  0 A', 'INDUCTOR // A', 'bars', '#64e8ff', 0.50],
-    ['CELL  OK', 'BMS // MONITOR', 'gauge', '#9ae6b4', 0.86],
-    ['SEC-NET ON', 'COMMS // RELAY', 'grid', '#75ede7', 0.94],
-    ['PING  2.4 ms', 'UPLINK // CORE', 'wave', '#62f2c8', 0.95],
-    ['LOG  SYNCED', 'ARCHIVE // F1', 'bars', '#80d8ff', 0.76],
-    ['LIFT-A SOUTH', 'SHAFT // MAIN', 'grid', '#ffb86c', 0.73],
-    ['SEAL  NOMINAL', 'AIRLOCK // S1', 'gauge', '#62f2c8', 0.97],
-    ['ACCESS  F1/B1', 'AUTH // CLEAR', 'wave', '#ffd166', 0.80],
+    // East wall (+1), 2 large monitors (bay 1 & bay 2)
+    ['LOAD 142.8 kW', 'POWER // EAST BUS', 'bars', '#ffd166', 0.71],
+    ['DOCK-01 READY', 'CHARGE // BAY', 'gauge', '#62f2c8', 0.90],
   ];
   let consoleIdx = 0;
 
@@ -291,12 +271,12 @@ export function createF1Atrium({
       box('control-sill', [x(14.12), 5.55, z], [1.42, 1.92, 6.18], equipment, true);
       // The wide glass plate read as a floating blue slab from the atrium floor.
       box('control-window-hood', [x(14), 8.55, z], [1.62, 0.33, 6.23], frame, true);
-      for (let col = -1; col <= 1; col++) {
+      if (bay === 1 || bay === 2) {
         const [txt, stat, style, accent, prog] = consoleSpecs[consoleIdx % consoleSpecs.length];
         consoleIdx += 1;
         const mon = makeDisplay(txt, stat, false, { style, accent, progress: prog, seed: consoleIdx });
-        mount(parent, 'f1-console-screen', pos([x(14.76), 7.41, z + col * 1.87]), yaw,
-          1.55, 0.65, mon.glass);
+        mount(parent, 'f1-console-screen', pos([x(14.76), 7.45, z]), yaw,
+          4.2, 1.65, mon.glass);
       }
       if (bay % 2 === 0) {
         plate('level-sector-sign', [x(11.3), 5.02, z], 3.4, 0.61,
@@ -509,13 +489,22 @@ export function createF1Atrium({
     light: dock.light, near: 0.1, far: 3.5, bias: 0.0004, normalBias: 0.012, sourceRadius: 0.19,
     isDynamicLight: true, roomZone: 'f1', label: 'f1-charge-light',
   });
+  let displayCursor = 0;
   return {
     dock,
     updateScreens(time) {
       if (!parent.visible) return;
       moteMat.uniforms.uTime.value = time;
-      const tick = Math.floor(time * 6) % 79;
-      for (const entry of displays) entry.display.paint(entry.text, entry.status, entry.progress, tick);
+      const count = displays.length;
+      if (count === 0) return;
+      // 分帧轮询刷新屏幕（每帧最多重绘/上传 2 块，彻底消除进入 F1 时同帧上传 28 张贴图导致的严重掉帧）
+      const tick = Math.floor(time * 3) % 79;
+      const batch = Math.min(2, count);
+      for (let i = 0; i < batch; i += 1) {
+        const entry = displays[displayCursor];
+        displayCursor = (displayCursor + 1) % count;
+        entry.display.paint(entry.text, entry.status, entry.progress, tick);
+      }
     },
   };
 }

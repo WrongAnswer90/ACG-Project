@@ -1736,6 +1736,10 @@ export function buildDrawbridgePuzzleRoom({
   puzzleGroup.add(consoleGroup);
   addColliderBox([bx, by + 0.72, bz - 0.04], [0.42, 1.44, 0.28]);
 
+  let drawbridgeSlide = 0;
+  let drawbridgeMoving = false;
+  let drawbridgeIdleTimer = 0;
+
   doors.push({
     pivot: bridgePivot,
     leaf: bridgeLeaf,
@@ -1750,6 +1754,15 @@ export function buildDrawbridgePuzzleRoom({
     slideSpeed: 2.8,
     statusLights: dbStatusLights,
     onSlide(slide) {
+      const moved = Math.abs(slide - drawbridgeSlide) > 1e-4;
+      drawbridgeSlide = slide;
+      if (slide <= 1e-4 || slide >= BRIDGE_LIFT - 1e-4) {
+        drawbridgeMoving = false;
+        drawbridgeIdleTimer = 0;
+      } else if (moved) {
+        drawbridgeMoving = true;
+        drawbridgeIdleTimer = 0;
+      }
       for (const cg of chainGroups) {
         cg.group.position.y = cg.baseY + slide;
       }
@@ -2526,9 +2539,9 @@ export function buildDrawbridgePuzzleRoom({
     }
   }
   // Split the north shaft rear wall vertically so B1 opens cleanly into the B1 north airlock (y ∈ [0, 4.4]).
-  addBox('lift-b-shaft-wall-rear-upper', [9.2, 14.2, 0.36], [0, 11.5, NORTH_CABIN_Z - 4.33], elevWallMat, 2.4,
+  addBox('lift-b-shaft-wall-rear-upper', [9.2, 14.18, 0.36], [0, 11.51, NORTH_CABIN_Z - 4.33], elevWallMat, 2.4,
     { collide: true, occlude: true, parent: northLiftGroup });
-  addBox('lift-b-shaft-wall-rear-lower', [9.2, 1.2, 0.36], [0, -0.6, NORTH_CABIN_Z - 4.33], elevWallMat, 2.4,
+  addBox('lift-b-shaft-wall-rear-lower', [9.2, 1.18, 0.36], [0, -0.61, NORTH_CABIN_Z - 4.33], elevWallMat, 2.4,
     { collide: true, occlude: true, parent: northLiftGroup });
   // Keep the full-width north shaft door aperture clear at both F1 and B1.
   for (const sx of [-1, 1]) {
@@ -3753,6 +3766,13 @@ export function buildDrawbridgePuzzleRoom({
     } else {
       syncScissorMechanism(elevTopY);
     }
+
+    if (drawbridgeMoving && deltaTime > 0) {
+      drawbridgeIdleTimer += deltaTime;
+      if (drawbridgeIdleTimer > 0.1) {
+        drawbridgeMoving = false;
+      }
+    }
   }
 
   update(0, 0, null);
@@ -3835,6 +3855,8 @@ export function buildDrawbridgePuzzleRoom({
       elevGroup.position.y = elevTopY - ELEV_THICK / 2;
       syncScissorMechanism(elevTopY);
       elevKinematic.sync?.(true);
+      drawbridgeMoving = false;
+      drawbridgeIdleTimer = 0;
     },
     getPortalState: () => ({
       elevY: elev3Y,
@@ -3852,6 +3874,8 @@ export function buildDrawbridgePuzzleRoom({
       f1ElevDoorOpen: getLeafOpening(f1ElevDoorDef),
       f1HallDoorOpen: getLeafOpening(f1OuterDoorDef),
       exitAirlockOpening: Math.max(0, prevExitAirlockOpening),
+      drawbridgeMoving,
+      elevatorMoving: elev3Phase === 'moving' || northPhase === 'moving',
     }),
     getElevatorY: () => elev3Y,
     getLiftTransferFade: () => 0,

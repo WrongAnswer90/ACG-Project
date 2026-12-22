@@ -2092,3 +2092,95 @@ p {
   color: #e6eef5;
   font: 700 9.5px ui-monospace, Consolas, monospace;
 }
+
+/* —— 全息设置面板与背景音乐音量滑块 —— */
+.pause-btn--wide {
+  grid-column: 1 / -1;
+}
+
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 20px;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px 20px;
+  border: 1px solid rgb(126 232 250 / 28%);
+  border-left: 3px solid #7ee8fa;
+  background: rgb(8 22 32 / 66%);
+}
+
+.settings-label {
+  flex-shrink: 0;
+  color: #dcf6ff;
+  font: 600 15px ui-monospace, Consolas, "Microsoft YaHei", sans-serif;
+  letter-spacing: 0.08em;
+}
+
+.settings-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  max-width: 340px;
+}
+
+.settings-slider {
+  flex: 1;
+  appearance: none;
+  height: 4px;
+  background: linear-gradient(90deg, rgb(126 232 250 / 70%) 0%, rgb(46 92 114 / 70%) 100%);
+  outline: none;
+}
+
+.settings-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 20px;
+  border: 1px solid #d4f8ff;
+  background: #7ee8fa;
+  box-shadow: 0 0 10px rgb(126 232 250 / 65%);
+}
+
+.settings-slider::-moz-range-thumb {
+  width: 14px;
+  height: 20px;
+  border: 1px solid #d4f8ff;
+  border-radius: 0;
+  background: #7ee8fa;
+  box-shadow: 0 0 10px rgb(126 232 250 / 65%);
+}
+
+.settings-value {
+  width: 46px;
+  text-align: right;
+  color: #9af4ff;
+  font: 700 14px ui-monospace, Consolas, monospace;
+}
+
+.settings-mute-btn {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border: 1px solid rgb(126 232 250 / 48%);
+  background: rgb(16 42 56 / 84%);
+  color: #dcf6ff;
+  font: 600 12px ui-monospace, Consolas, "Microsoft YaHei", sans-serif;
+  letter-spacing: 0.06em;
+}
+
+.settings-mute-btn:hover {
+  border-color: #a8f5ff;
+  background: rgb(28 74 96 / 92%);
+}
+
+.settings-mute-btn.is-muted {
+  border-color: rgb(255 118 102 / 64%);
+  background: rgb(72 26 24 / 86%);
+  color: #ffdcd8;
+}
